@@ -1,0 +1,135 @@
+package com.zametki.app
+
+import com.zametki.app.data.ChecklistItem
+import com.zametki.app.data.CoverCropConfig
+import com.zametki.app.data.NoteEntity
+import com.zametki.app.data.NoteJsonCodec
+import com.zametki.app.data.NotePhoto
+import com.zametki.app.data.toUiModel
+import com.zametki.app.ui.theme.NoteCardPalette
+import com.zametki.app.util.DateFormatter
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertTrue
+import org.junit.Test
+import java.util.Calendar
+
+class NotesLogicTest {
+
+    @Test
+    fun cyrillicCaseInsensitiveSearchMatchesTitleContentChecklistAndCategory() {
+        val checklist = listOf(
+            ChecklistItem(id = "1", text = "Кофе", isChecked = true),
+            ChecklistItem(id = "2", text = "Молоко", isChecked = false)
+        )
+        val entity = NoteEntity(
+            id = 42L,
+            title = "Покупки",
+            content = "Саппоро • Отару",
+            checklistJson = NoteJsonCodec.encodeChecklist(checklist),
+            categoryId = 7L,
+            isPinned = true
+        )
+        val uiModel = entity.toUiModel(mapOf(7L to "Личное"))
+
+        assertTrue(uiModel.matchesQuery(""))
+        assertTrue(uiModel.matchesQuery("покупки"))
+        assertTrue(uiModel.matchesQuery("ПОКУПКИ"))
+        assertTrue(uiModel.matchesQuery("кофе"))
+        assertTrue(uiModel.matchesQuery("МОЛОКО"))
+        assertTrue(uiModel.matchesQuery("саппоро"))
+        assertTrue(uiModel.matchesQuery("личное"))
+        assertFalse(uiModel.matchesQuery("несуществующий текст"))
+    }
+
+    @Test
+    fun freeformPhotoAndCoverCropJsonRoundTripAndLegacyCompatibility() {
+        val photo = NotePhoto(
+            id = "p1",
+            path = "/data/user/0/com.zametki.app/files/note_images/photo_1.jpg",
+            xDp = 42.5f,
+            yDp = 168f,
+            widthDp = 260f,
+            heightDp = 195f,
+            aspectRatio = 1.333f
+        )
+        val encodedPhotos = NoteJsonCodec.encodePhotos(listOf(photo))
+        val decodedPhotos = NoteJsonCodec.decodePhotos(encodedPhotos)
+        assertEquals(1, decodedPhotos.size)
+        assertEquals(42.5f, decodedPhotos.first().xDp, 0.001f)
+        assertEquals(168f, decodedPhotos.first().yDp, 0.001f)
+        assertEquals(260f, decodedPhotos.first().widthDp, 0.001f)
+
+        // Legacy v1.0.0 List<String> JSON compatibility
+        val legacyDecoded = NoteJsonCodec.decodePhotos("""["/data/legacy_img.jpg"]""")
+        assertEquals(1, legacyDecoded.size)
+        assertEquals("/data/legacy_img.jpg", legacyDecoded.first().path)
+
+        // Cover crop region config round-trip
+        val cover = CoverCropConfig(
+            sourcePath = "/data/src.jpg",
+            croppedPath = "/data/cropped.jpg",
+            normLeft = 0.12f,
+            normTop = 0.25f,
+            normRight = 0.88f,
+            normBottom = 0.95f
+        )
+        val decodedCover = NoteJsonCodec.decodeCoverConfig(NoteJsonCodec.encodeCoverConfig(cover))
+        assertNotNull(decodedCover)
+        assertEquals(0.12f, decodedCover!!.normLeft, 0.001f)
+        assertEquals(0.95f, decodedCover.normBottom, 0.001f)
+    }
+
+    @Test
+    fun blankDraftDetectionHandlesFreeformPhotosAndCovers() {
+        val blankEntity = NoteEntity(
+            id = 1L,
+            title = "   ",
+            content = "",
+            checklistJson = NoteJsonCodec.encodeChecklist(listOf(ChecklistItem(text = "  ")))
+        )
+        assertTrue(blankEntity.toUiModel(emptyMap()).isEmptyDraft())
+
+        val coverOnlyEntity = NoteEntity(
+            id = 2L,
+            coverConfigJson = NoteJsonCodec.encodeCoverConfig(
+                CoverCropConfig(sourcePath = "/data/s.jpg", croppedPath = "/data/c.jpg")
+            )
+        )
+        assertFalse(coverOnlyEntity.toUiModel(emptyMap()).isEmptyDraft())
+    }
+
+    @Test
+    fun russianDateFormattingMatchesDesign() {
+        val now = Calendar.getInstance().apply {
+            set(2026, Calendar.DECEMBER, 24, 15, 45, 0)
+        }.timeInMillis
+
+        val todayMorning = Calendar.getInstance().apply {
+            set(2026, Calendar.DECEMBER, 24, 10, 24, 0)
+        }.timeInMillis
+
+        val yesterday = Calendar.getInstance().apply {
+            set(2026, Calendar.DECEMBER, 23, 18, 0, 0)
+        }.timeInMillis
+
+        val dec22 = Calendar.getInstance().apply {
+            set(2026, Calendar.DECEMBER, 22, 12, 0, 0)
+        }.timeInMillis
+
+        assertEquals("Сегодня, 10:24", DateFormatter.formatNoteTimestamp(todayMorning, now))
+        assertEquals("Вчера", DateFormatter.formatNoteTimestamp(yesterday, now))
+        assertEquals("22 декабря", DateFormatter.formatNoteTimestamp(dec22, now))
+    }
+
+    @Test
+    fun cardPaletteResolvesAllPresetsInBothThemes() {
+        assertEquals(9, NoteCardPalette.presets.size)
+        for (i in 0 until 9) {
+            val dark = NoteCardPalette.resolve(i, isDarkTheme = true)
+            val light = NoteCardPalette.resolve(i, isDarkTheme = false)
+            assertFalse(dark.background == light.background)
+        }
+    }
+}

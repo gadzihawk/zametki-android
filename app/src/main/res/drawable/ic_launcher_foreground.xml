@@ -1,0 +1,18 @@
+<?xml version="1.0" encoding="utf-8"?>
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="108dp"
+    android:height="108dp"
+    android:viewportWidth="108"
+    android:viewportHeight="108">
+    <!-- Mint green rounded card -->
+    <path
+        android:fillColor="#9AF5C4"
+        android:pathData="M36,28h36c4.42,0 8,3.58 8,8v36c0,4.42 -3.58,8 -8,8H36c-4.42,0 -8,-3.58 -8,-8V36C28,31.58 31.58,28 36,28z" />
+    <!-- Note lines & checkmark -->
+    <path
+        android:strokeColor="#0B1912"
+        android:strokeWidth="4.2"
+        android:strokeLineCap="round"
+        android:strokeLineJoin="round"
+        android:pathData="M39,42h30M39,53h20M40,66l6,5l15,-12" />
+</vector>
