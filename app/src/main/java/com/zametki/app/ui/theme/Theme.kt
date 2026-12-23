@@ -76,34 +76,35 @@ private val LightColorScheme = lightColorScheme(
 
 private val AppTypography = Typography(
     headlineLarge = TextStyle(
-        fontSize = 33.sp,
-        lineHeight = 38.sp,
-        fontWeight = FontWeight.ExtraBold,
-        letterSpacing = (-0.5).sp
+        fontSize = 26.sp,
+        lineHeight = 32.sp,
+        fontWeight = FontWeight.Bold,
+        letterSpacing = (-0.4).sp
     ),
     titleLarge = TextStyle(
-        fontSize = 22.sp,
-        lineHeight = 28.sp,
-        fontWeight = FontWeight.Bold
+        fontSize = 18.sp,
+        lineHeight = 23.sp,
+        fontWeight = FontWeight.SemiBold
     ),
     titleMedium = TextStyle(
-        fontSize = 19.sp,
-        lineHeight = 24.sp,
-        fontWeight = FontWeight.Bold
+        fontSize = 16.sp,
+        lineHeight = 20.sp,
+        fontWeight = FontWeight.SemiBold,
+        letterSpacing = (-0.15).sp
     ),
     bodyLarge = TextStyle(
-        fontSize = 16.sp,
-        lineHeight = 22.sp,
-        fontWeight = FontWeight.Normal
-    ),
-    bodyMedium = TextStyle(
-        fontSize = 15.sp,
+        fontSize = 14.5.sp,
         lineHeight = 20.sp,
         fontWeight = FontWeight.Normal
     ),
+    bodyMedium = TextStyle(
+        fontSize = 13.5.sp,
+        lineHeight = 18.5.sp,
+        fontWeight = FontWeight.Normal
+    ),
     labelMedium = TextStyle(
-        fontSize = 12.5.sp,
-        lineHeight = 16.sp,
+        fontSize = 11.5.sp,
+        lineHeight = 15.sp,
         fontWeight = FontWeight.Normal
     )
 )

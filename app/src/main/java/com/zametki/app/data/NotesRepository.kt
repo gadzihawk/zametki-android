@@ -89,6 +89,15 @@ class NotesRepository(
             dao.updateCategory(category.copy(name = trimmed))
         }
 
+    suspend fun updateCategoriesOrder(orderedCategories: List<CategoryEntity>) =
+        withContext(Dispatchers.IO) {
+            if (orderedCategories.isEmpty()) return@withContext
+            val reindexed = orderedCategories.mapIndexed { index, cat ->
+                cat.copy(sortOrder = index + 1)
+            }
+            dao.updateCategories(reindexed)
+        }
+
     suspend fun deleteCategory(categoryId: Long) = withContext(Dispatchers.IO) {
         dao.clearCategoryFromNotes(categoryId)
         dao.deleteCategoryById(categoryId)

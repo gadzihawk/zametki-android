@@ -58,6 +58,9 @@ interface NoteDao {
     @Update
     suspend fun updateCategory(category: CategoryEntity)
 
+    @Update
+    suspend fun updateCategories(categories: List<CategoryEntity>)
+
     @Query("DELETE FROM categories WHERE id = :id")
     suspend fun deleteCategoryById(id: Long)
 }

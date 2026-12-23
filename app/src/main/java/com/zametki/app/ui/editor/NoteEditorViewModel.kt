@@ -266,13 +266,20 @@ class NoteEditorViewModel(
         xDp: Float,
         yDp: Float,
         widthDp: Float,
-        heightDp: Float
+        heightDp: Float,
+        rotationDeg: Float
     ) {
         _state.update { current ->
             current.copy(
                 photos = current.photos.map { p ->
                     if (p.id == photoId) {
-                        p.copy(xDp = xDp, yDp = yDp, widthDp = widthDp, heightDp = heightDp)
+                        p.copy(
+                            xDp = xDp,
+                            yDp = yDp,
+                            widthDp = widthDp,
+                            heightDp = heightDp,
+                            rotationDeg = rotationDeg
+                        )
                     } else {
                         p
                     }

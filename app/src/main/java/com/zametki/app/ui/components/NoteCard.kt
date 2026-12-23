@@ -62,18 +62,17 @@ fun NoteCard(
     val cardColors = remember(note.colorIndex, extColors.isDark) {
         NoteCardPalette.resolve(note.colorIndex, extColors.isDark)
     }
-    val cardShape = RoundedCornerShape(20.dp)
+    val cardShape = RoundedCornerShape(18.dp)
     val timestampText = remember(note.updatedAt) {
         DateFormatter.formatNoteTimestamp(note.updatedAt)
     }
 
     val selectionBorderModifier = when {
-        isSelected -> Modifier.border(2.6.dp, extColors.chipSelectedBg, cardShape)
+        isSelected -> Modifier.border(2.3.dp, extColors.chipSelectedBg, cardShape)
         !extColors.isDark -> Modifier.border(1.dp, cardColors.border, cardShape)
         else -> Modifier
     }
 
-    // Cover photo card style (displays exact user-cropped cover region)
     val cover = note.coverConfig
     if (cover != null) {
         CoverPhotoNoteCard(
@@ -108,32 +107,31 @@ fun NoteCard(
     ) {
         if (note.decorationType == 1) {
             OpenBookDecoration(
-                tint = cardColors.accent.copy(alpha = if (extColors.isDark) 0.72f else 0.55f),
+                tint = cardColors.accent.copy(alpha = if (extColors.isDark) 0.70f else 0.52f),
                 modifier = Modifier
                     .align(Alignment.BottomEnd)
-                    .padding(end = 10.dp, bottom = 10.dp)
-                    .size(width = 96.dp, height = 58.dp)
+                    .padding(end = 9.dp, bottom = 9.dp)
+                    .size(width = 84.dp, height = 50.dp)
             )
         }
 
         Column(
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(16.dp)
+                .padding(13.dp)
         ) {
-            // Title + Pinned Pushpin (or Selection Indicator when in multi-selection mode)
             if (note.title.isNotBlank() || note.isPinned || isSelectionMode) {
                 Row(
                     modifier = Modifier.fillMaxWidth(),
-                    verticalAlignment = Alignment.Top,
+                    verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.SpaceBetween
                 ) {
                     Text(
                         text = note.title.ifBlank { "Без названия" },
                         style = MaterialTheme.typography.titleMedium.copy(
-                            fontSize = 19.5.sp,
-                            lineHeight = 24.sp,
-                            fontWeight = FontWeight.Bold
+                            fontSize = 15.8.sp,
+                            lineHeight = 20.sp,
+                            fontWeight = FontWeight.SemiBold
                         ),
                         color = if (note.title.isBlank()) cardColors.muted else cardColors.title,
                         maxLines = 2,
@@ -142,7 +140,7 @@ fun NoteCard(
                     )
 
                     if (isSelectionMode) {
-                        Spacer(modifier = Modifier.width(8.dp))
+                        Spacer(modifier = Modifier.width(6.dp))
                         SelectionBadge(
                             isSelected = isSelected,
                             accentColor = extColors.chipSelectedBg,
@@ -150,25 +148,23 @@ fun NoteCard(
                             outlineColor = cardColors.muted
                         )
                     } else if (note.isPinned) {
-                        Spacer(modifier = Modifier.width(8.dp))
+                        Spacer(modifier = Modifier.width(6.dp))
                         UprightPushPinIcon(
                             tint = cardColors.accent,
-                            sizeDp = 18.dp,
-                            modifier = Modifier.padding(top = 2.dp)
+                            sizeDp = 16.dp
                         )
                     }
                 }
-                Spacer(modifier = Modifier.height(10.dp))
+                Spacer(modifier = Modifier.height(8.dp))
             }
 
-            // Inset rounded preview of attached note photos (when no full-card cover is set)
             if (note.photos.isNotEmpty()) {
                 val firstPhoto = note.photos.first()
                 Box(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .height(if (isGridLayout) 136.dp else 184.dp)
-                        .clip(RoundedCornerShape(13.dp))
+                        .height(if (isGridLayout) 124.dp else 172.dp)
+                        .clip(RoundedCornerShape(12.dp))
                         .background(Color.Black.copy(alpha = 0.14f))
                 ) {
                     NotePhotoAsyncImage(
@@ -180,28 +176,27 @@ fun NoteCard(
                         Box(
                             modifier = Modifier
                                 .align(Alignment.TopEnd)
-                                .padding(8.dp)
-                                .clip(RoundedCornerShape(10.dp))
+                                .padding(6.dp)
+                                .clip(RoundedCornerShape(8.dp))
                                 .background(Color.Black.copy(alpha = 0.62f))
-                                .padding(horizontal = 7.dp, vertical = 3.dp)
+                                .padding(horizontal = 6.dp, vertical = 2.dp)
                         ) {
                             Text(
                                 text = "+${note.photos.size - 1}",
                                 color = Color.White,
-                                fontSize = 11.sp,
+                                fontSize = 10.5.sp,
                                 fontWeight = FontWeight.SemiBold
                             )
                         }
                     }
                 }
-                Spacer(modifier = Modifier.height(10.dp))
+                Spacer(modifier = Modifier.height(8.dp))
             }
 
-            // Read-only Checklist preview (Requirement 4: checkboxes are only interactive inside the note editor)
             if (note.checklist.isNotEmpty()) {
                 val visibleItems = if (isGridLayout) note.checklist.take(6) else note.checklist.take(8)
                 Column(
-                    verticalArrangement = Arrangement.spacedBy(9.dp)
+                    verticalArrangement = Arrangement.spacedBy(7.dp)
                 ) {
                     visibleItems.forEach { item ->
                         CardChecklistPreviewRow(
@@ -216,14 +211,13 @@ fun NoteCard(
                         Text(
                             text = "+ ещё $remaining",
                             color = cardColors.muted,
-                            fontSize = 12.5.sp
+                            fontSize = 11.5.sp
                         )
                     }
                 }
-                Spacer(modifier = Modifier.height(12.dp))
+                Spacer(modifier = Modifier.height(10.dp))
             }
 
-            // Plain text content preview
             if (note.content.isNotBlank()) {
                 val maxLines = when {
                     note.photos.isNotEmpty() || note.checklist.isNotEmpty() -> 3
@@ -233,20 +227,19 @@ fun NoteCard(
                 Text(
                     text = note.content,
                     style = MaterialTheme.typography.bodyMedium.copy(
-                        fontSize = 15.5.sp,
-                        lineHeight = 22.sp
+                        fontSize = 13.5.sp,
+                        lineHeight = 19.sp
                     ),
                     color = cardColors.body,
                     maxLines = maxLines,
                     overflow = TextOverflow.Ellipsis
                 )
-                Spacer(modifier = Modifier.height(14.dp))
+                Spacer(modifier = Modifier.height(11.dp))
             }
 
-            // Timestamp footer
             Text(
                 text = timestampText,
-                style = MaterialTheme.typography.labelMedium,
+                style = MaterialTheme.typography.labelMedium.copy(fontSize = 11.2.sp),
                 color = cardColors.muted
             )
         }
@@ -271,7 +264,7 @@ private fun CoverPhotoNoteCard(
     onLongClick: () -> Unit,
     modifier: Modifier = Modifier
 ) {
-    val cardShape = RoundedCornerShape(20.dp)
+    val cardShape = RoundedCornerShape(18.dp)
     val sizeModifier = if (isGridLayout) {
         Modifier
             .fillMaxWidth()
@@ -279,7 +272,7 @@ private fun CoverPhotoNoteCard(
     } else {
         Modifier
             .fillMaxWidth()
-            .height(236.dp)
+            .height(220.dp)
     }
 
     Box(
@@ -293,7 +286,6 @@ private fun CoverPhotoNoteCard(
                 onLongClick = onLongClick
             )
     ) {
-        // Fill entire card with the user-cropped cover image so the selected region matches 1:1
         NotePhotoAsyncImage(
             path = coverImagePath,
             contentDescription = note.title,
@@ -301,17 +293,16 @@ private fun CoverPhotoNoteCard(
             modifier = Modifier.fillMaxSize()
         )
 
-        // Legibility gradient for title at top and date at bottom
         Box(
             modifier = Modifier
                 .fillMaxSize()
                 .background(
                     Brush.verticalGradient(
-                        0.0f to Color.Black.copy(alpha = 0.52f),
-                        0.28f to Color.Black.copy(alpha = 0.22f),
+                        0.0f to Color.Black.copy(alpha = 0.50f),
+                        0.26f to Color.Black.copy(alpha = 0.18f),
                         0.55f to Color.Transparent,
-                        0.80f to Color.Black.copy(alpha = 0.18f),
-                        1.0f to Color.Black.copy(alpha = 0.58f)
+                        0.80f to Color.Black.copy(alpha = 0.16f),
+                        1.0f to Color.Black.copy(alpha = 0.55f)
                     )
                 )
         )
@@ -319,21 +310,21 @@ private fun CoverPhotoNoteCard(
         Column(
             modifier = Modifier
                 .fillMaxSize()
-                .padding(16.dp),
+                .padding(13.dp),
             verticalArrangement = Arrangement.SpaceBetween
         ) {
             Column {
                 Row(
                     modifier = Modifier.fillMaxWidth(),
-                    verticalAlignment = Alignment.Top,
+                    verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.SpaceBetween
                 ) {
                     Text(
                         text = note.title.ifBlank { "Заметка" },
                         style = MaterialTheme.typography.titleMedium.copy(
-                            fontSize = 20.sp,
-                            lineHeight = 24.sp,
-                            fontWeight = FontWeight.Bold
+                            fontSize = 16.sp,
+                            lineHeight = 20.sp,
+                            fontWeight = FontWeight.SemiBold
                         ),
                         color = Color.White,
                         maxLines = 2,
@@ -342,7 +333,7 @@ private fun CoverPhotoNoteCard(
                     )
 
                     if (isSelectionMode) {
-                        Spacer(modifier = Modifier.width(8.dp))
+                        Spacer(modifier = Modifier.width(6.dp))
                         SelectionBadge(
                             isSelected = isSelected,
                             accentColor = selectionAccent,
@@ -350,20 +341,19 @@ private fun CoverPhotoNoteCard(
                             outlineColor = Color.White.copy(alpha = 0.85f)
                         )
                     } else if (note.isPinned) {
-                        Spacer(modifier = Modifier.width(8.dp))
+                        Spacer(modifier = Modifier.width(6.dp))
                         UprightPushPinIcon(
                             tint = if (isDarkTheme) accentColor else Color(0xFFD6B4FC),
-                            sizeDp = 18.dp,
-                            modifier = Modifier.padding(top = 2.dp)
+                            sizeDp = 16.dp
                         )
                     }
                 }
                 if (note.content.isNotBlank()) {
-                    Spacer(modifier = Modifier.height(4.dp))
+                    Spacer(modifier = Modifier.height(3.dp))
                     Text(
                         text = note.content,
-                        style = MaterialTheme.typography.bodyMedium.copy(fontSize = 15.sp),
-                        color = Color.White.copy(alpha = 0.92f),
+                        style = MaterialTheme.typography.bodyMedium.copy(fontSize = 13.2.sp),
+                        color = Color.White.copy(alpha = 0.90f),
                         maxLines = 2,
                         overflow = TextOverflow.Ellipsis
                     )
@@ -372,8 +362,8 @@ private fun CoverPhotoNoteCard(
 
             Text(
                 text = timestampText,
-                style = MaterialTheme.typography.labelMedium,
-                color = Color.White.copy(alpha = 0.88f)
+                style = MaterialTheme.typography.labelMedium.copy(fontSize = 11.2.sp),
+                color = Color.White.copy(alpha = 0.86f)
             )
         }
     }
@@ -388,15 +378,15 @@ private fun SelectionBadge(
 ) {
     Box(
         modifier = Modifier
-            .size(23.dp)
+            .size(20.dp)
             .clip(CircleShape)
             .then(
                 if (isSelected) {
                     Modifier.background(accentColor)
                 } else {
                     Modifier
-                        .background(Color.Black.copy(alpha = 0.22f))
-                        .border(1.8.dp, outlineColor, CircleShape)
+                        .background(Color.Black.copy(alpha = 0.16f))
+                        .border(1.6.dp, outlineColor, CircleShape)
                 }
             ),
         contentAlignment = Alignment.Center
@@ -406,15 +396,12 @@ private fun SelectionBadge(
                 imageVector = Icons.Rounded.Check,
                 contentDescription = "Выбрано",
                 tint = checkTint,
-                modifier = Modifier.size(15.dp)
+                modifier = Modifier.size(13.dp)
             )
         }
     }
 }
 
-/**
- * Pure read-only checklist row preview on the main screen card (no independent click handler).
- */
 @Composable
 private fun CardChecklistPreviewRow(
     item: ChecklistItem,
@@ -422,7 +409,7 @@ private fun CardChecklistPreviewRow(
     textColor: Color,
     mutedColor: Color
 ) {
-    val boxShape = RoundedCornerShape(6.dp)
+    val boxShape = RoundedCornerShape(5.dp)
 
     Row(
         modifier = Modifier.fillMaxWidth(),
@@ -430,13 +417,13 @@ private fun CardChecklistPreviewRow(
     ) {
         Box(
             modifier = Modifier
-                .size(21.dp)
+                .size(17.dp)
                 .clip(boxShape)
                 .then(
                     if (item.isChecked) {
                         Modifier.background(accentColor)
                     } else {
-                        Modifier.border(1.7.dp, textColor.copy(alpha = 0.85f), boxShape)
+                        Modifier.border(1.5.dp, textColor.copy(alpha = 0.80f), boxShape)
                     }
                 ),
             contentAlignment = Alignment.Center
@@ -446,15 +433,15 @@ private fun CardChecklistPreviewRow(
                     imageVector = Icons.Rounded.Check,
                     contentDescription = null,
                     tint = Color(0xFF0A1D13),
-                    modifier = Modifier.size(15.dp)
+                    modifier = Modifier.size(12.5.dp)
                 )
             }
         }
-        Spacer(modifier = Modifier.width(10.dp))
+        Spacer(modifier = Modifier.width(8.dp))
         Text(
             text = item.text,
             style = MaterialTheme.typography.bodyMedium.copy(
-                fontSize = 15.5.sp,
+                fontSize = 13.5.sp,
                 textDecoration = if (item.isChecked) TextDecoration.LineThrough else TextDecoration.None
             ),
             color = if (item.isChecked) mutedColor else textColor,

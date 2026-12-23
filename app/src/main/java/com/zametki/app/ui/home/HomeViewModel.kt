@@ -227,6 +227,12 @@ class HomeViewModel(
         }
     }
 
+    fun reorderCategories(orderedCategories: List<CategoryEntity>) {
+        viewModelScope.launch {
+            repository.updateCategoriesOrder(orderedCategories)
+        }
+    }
+
     fun deleteCategory(category: CategoryEntity) {
         viewModelScope.launch {
             if (_selectedCategoryId.value == category.id) {

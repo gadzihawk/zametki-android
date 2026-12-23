@@ -9,7 +9,8 @@ import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
-import androidx.compose.foundation.combinedClickable
+import androidx.compose.foundation.gestures.detectDragGesturesAfterLongPress
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -30,6 +31,7 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.staggeredgrid.LazyVerticalStaggeredGrid
 import androidx.compose.foundation.lazy.staggeredgrid.StaggeredGridCells
 import androidx.compose.foundation.lazy.staggeredgrid.items
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
@@ -56,7 +58,11 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
+import androidx.compose.runtime.mutableFloatStateOf
+import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
@@ -65,12 +71,21 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.layout.onSizeChanged
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.compose.ui.zIndex
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.zametki.app.data.CategoryEntity
 import com.zametki.app.ui.components.LayoutToggleIcon
@@ -80,6 +95,7 @@ import com.zametki.app.ui.components.UprightPushPinIcon
 import com.zametki.app.ui.theme.LocalZametkiColors
 import com.zametki.app.ui.theme.NoteCardPalette
 import kotlinx.coroutines.launch
+import kotlin.math.abs
 
 @OptIn(ExperimentalFoundationApi::class, ExperimentalMaterial3Api::class)
 @Composable
@@ -117,20 +133,20 @@ fun HomeScreen(
                     onClick = {
                         onOpenNewNote(state.selectedCategoryId)
                     },
-                    shape = RoundedCornerShape(20.dp),
+                    shape = RoundedCornerShape(18.dp),
                     color = extColors.fabBg,
                     shadowElevation = 8.dp,
                     modifier = Modifier
                         .navigationBarsPadding()
                         .padding(end = 4.dp, bottom = 6.dp)
-                        .size(64.dp)
+                        .size(58.dp)
                 ) {
                     Box(contentAlignment = Alignment.Center) {
                         Icon(
                             imageVector = Icons.Rounded.Add,
                             contentDescription = "Новая заметка",
                             tint = extColors.fabIcon,
-                            modifier = Modifier.size(34.dp)
+                            modifier = Modifier.size(30.dp)
                         )
                     }
                 }
@@ -144,7 +160,7 @@ fun HomeScreen(
                 .padding(innerPadding)
                 .statusBarsPadding()
         ) {
-            // 1. Header: either normal "Заметки" bar OR Multi-Selection bar with Settings button
+            // 1. Header: either normal "Заметки" bar OR single-line Multi-Selection bar with Settings button
             AnimatedContent(
                 targetState = state.isSelectionMode,
                 label = "header_mode"
@@ -153,22 +169,33 @@ fun HomeScreen(
                     Row(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .padding(start = 8.dp, end = 14.dp, top = 12.dp, bottom = 12.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.SpaceBetween
+                            .padding(start = 6.dp, end = 14.dp, top = 10.dp, bottom = 10.dp),
+                        verticalAlignment = Alignment.CenterVertically
                     ) {
-                        Row(verticalAlignment = Alignment.CenterVertically) {
-                            IconButton(onClick = { viewModel.clearSelection() }) {
+                        Row(
+                            modifier = Modifier.weight(1f),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            IconButton(
+                                onClick = { viewModel.clearSelection() },
+                                modifier = Modifier.size(38.dp)
+                            ) {
                                 Icon(
                                     imageVector = Icons.Outlined.Close,
                                     contentDescription = "Отменить выделение",
-                                    tint = MaterialTheme.colorScheme.onBackground
+                                    tint = MaterialTheme.colorScheme.onBackground,
+                                    modifier = Modifier.size(21.dp)
                                 )
                             }
+                            Spacer(modifier = Modifier.width(4.dp))
                             Text(
                                 text = "Выбрано: ${state.selectedNoteIds.size}",
-                                style = MaterialTheme.typography.titleLarge,
-                                color = MaterialTheme.colorScheme.onBackground
+                                fontSize = 16.5.sp,
+                                fontWeight = FontWeight.SemiBold,
+                                color = MaterialTheme.colorScheme.onBackground,
+                                maxLines = 1,
+                                softWrap = false,
+                                overflow = TextOverflow.Ellipsis
                             )
                         }
 
@@ -176,35 +203,41 @@ fun HomeScreen(
                             verticalAlignment = Alignment.CenterVertically,
                             horizontalArrangement = Arrangement.spacedBy(6.dp)
                         ) {
-                            IconButton(onClick = { viewModel.selectAllVisibleNotes() }) {
+                            IconButton(
+                                onClick = { viewModel.selectAllVisibleNotes() },
+                                modifier = Modifier.size(38.dp)
+                            ) {
                                 Icon(
                                     imageVector = Icons.Outlined.SelectAll,
                                     contentDescription = "Выбрать все",
-                                    tint = MaterialTheme.colorScheme.onBackground
+                                    tint = MaterialTheme.colorScheme.onBackground,
+                                    modifier = Modifier.size(21.dp)
                                 )
                             }
 
                             Surface(
                                 onClick = { showSelectionSettingsSheet = true },
-                                shape = RoundedCornerShape(18.dp),
+                                shape = RoundedCornerShape(16.dp),
                                 color = extColors.chipSelectedBg
                             ) {
                                 Row(
-                                    modifier = Modifier.padding(horizontal = 14.dp, vertical = 9.dp),
+                                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 7.dp),
                                     verticalAlignment = Alignment.CenterVertically
                                 ) {
                                     Icon(
                                         imageVector = Icons.Outlined.Settings,
                                         contentDescription = "Настройки выбранных заметок",
                                         tint = extColors.chipSelectedText,
-                                        modifier = Modifier.size(19.dp)
+                                        modifier = Modifier.size(16.dp)
                                     )
-                                    Spacer(modifier = Modifier.width(6.dp))
+                                    Spacer(modifier = Modifier.width(5.dp))
                                     Text(
                                         text = "Настройки",
                                         color = extColors.chipSelectedText,
-                                        fontSize = 14.sp,
-                                        fontWeight = FontWeight.Bold
+                                        fontSize = 13.sp,
+                                        fontWeight = FontWeight.SemiBold,
+                                        maxLines = 1,
+                                        softWrap = false
                                     )
                                 }
                             }
@@ -214,7 +247,7 @@ fun HomeScreen(
                     Row(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .padding(start = 18.dp, end = 10.dp, top = 12.dp, bottom = 12.dp),
+                            .padding(start = 18.dp, end = 10.dp, top = 10.dp, bottom = 10.dp),
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.SpaceBetween
                     ) {
@@ -226,18 +259,20 @@ fun HomeScreen(
 
                         Row(
                             verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(4.dp)
+                            horizontalArrangement = Arrangement.spacedBy(2.dp)
                         ) {
                             IconButton(onClick = { viewModel.toggleLayoutMode() }) {
                                 LayoutToggleIcon(
                                     isGrid = state.settings.isGridLayout,
-                                    tint = MaterialTheme.colorScheme.onBackground
+                                    tint = MaterialTheme.colorScheme.onBackground,
+                                    modifier = Modifier.size(22.dp)
                                 )
                             }
                             IconButton(onClick = { viewModel.toggleTheme() }) {
                                 ThemeToggleIcon(
                                     isDarkTheme = state.settings.isDarkTheme,
-                                    tint = MaterialTheme.colorScheme.onBackground
+                                    tint = MaterialTheme.colorScheme.onBackground,
+                                    modifier = Modifier.size(23.dp)
                                 )
                             }
                         }
@@ -245,7 +280,7 @@ fun HomeScreen(
                 }
             }
 
-            // 2. Pill Search Bar (text-only search, no voice button)
+            // 2. Compact Pill Search Bar
             SearchBarPill(
                 query = state.searchQuery,
                 onQueryChange = viewModel::onSearchQueryChange,
@@ -254,42 +289,19 @@ fun HomeScreen(
                     .padding(horizontal = 16.dp)
             )
 
-            Spacer(modifier = Modifier.height(14.dp))
+            Spacer(modifier = Modifier.height(11.dp))
 
-            // 3. Horizontal Category Filter Chips
-            LazyRow(
-                contentPadding = PaddingValues(horizontal = 16.dp),
-                horizontalArrangement = Arrangement.spacedBy(10.dp),
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                item(key = "cat_all") {
-                    CategoryChip(
-                        label = "Все",
-                        isSelected = state.selectedCategoryId == null,
-                        onClick = { viewModel.onSelectCategory(null) }
-                    )
-                }
+            // 3. Horizontal Drag-to-Reorder Category Filter Chips
+            ReorderableCategoriesBar(
+                categories = state.categories,
+                selectedCategoryId = state.selectedCategoryId,
+                onSelectCategory = viewModel::onSelectCategory,
+                onReorderCategories = viewModel::reorderCategories,
+                onEditCategory = { editingCategory = it },
+                onAddCategoryClick = { showCreateCategoryDialog = true }
+            )
 
-                items(
-                    items = state.categories,
-                    key = { "cat_${it.id}" }
-                ) { category ->
-                    CategoryChip(
-                        label = category.name,
-                        isSelected = state.selectedCategoryId == category.id,
-                        onClick = { viewModel.onSelectCategory(category.id) },
-                        onLongClick = { editingCategory = category }
-                    )
-                }
-
-                item(key = "cat_add_button") {
-                    AddCategoryChip(
-                        onClick = { showCreateCategoryDialog = true }
-                    )
-                }
-            }
-
-            Spacer(modifier = Modifier.height(14.dp))
+            Spacer(modifier = Modifier.height(12.dp))
 
             // 4. Staggered Grid (2 columns) or List (1 column) of Notes
             if (state.isReady && state.notes.isEmpty()) {
@@ -308,10 +320,10 @@ fun HomeScreen(
                         start = 16.dp,
                         end = 16.dp,
                         top = 2.dp,
-                        bottom = 104.dp
+                        bottom = 96.dp
                     ),
-                    horizontalArrangement = Arrangement.spacedBy(12.dp),
-                    verticalItemSpacing = 12.dp
+                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                    verticalItemSpacing = 10.dp
                 ) {
                     items(
                         items = state.notes,
@@ -341,7 +353,6 @@ fun HomeScreen(
         }
     }
 
-    // Create Category Dialog (from filter bar)
     if (showCreateCategoryDialog) {
         CreateCategoryDialog(
             onDismiss = { showCreateCategoryDialog = false },
@@ -352,7 +363,6 @@ fun HomeScreen(
         )
     }
 
-    // Create Category Dialog (for selected notes batch assignment)
     if (showCreateCategoryForSelectionDialog) {
         CreateCategoryDialog(
             onDismiss = { showCreateCategoryForSelectionDialog = false },
@@ -363,7 +373,6 @@ fun HomeScreen(
         )
     }
 
-    // Edit / Delete Category Dialog
     editingCategory?.let { cat ->
         ManageCategoryDialog(
             category = cat,
@@ -379,7 +388,6 @@ fun HomeScreen(
         )
     }
 
-    // Multi-Selection Batch Actions Menu (opened when user presses "Настройки")
     if (showSelectionSettingsSheet && state.isSelectionMode) {
         val selectedNotes = remember(state.notes, state.selectedNoteIds) {
             state.notes.filter { state.selectedNoteIds.contains(it.id) }
@@ -433,6 +441,230 @@ fun HomeScreen(
     }
 }
 
+/**
+ * Horizontal categories bar supporting:
+ * - Tap to filter by category
+ * - Long-press + horizontal drag to freely reorder categories (persisted to SQLite)
+ * - Long-press without dragging to rename or delete a category
+ */
+@Composable
+private fun ReorderableCategoriesBar(
+    categories: List<CategoryEntity>,
+    selectedCategoryId: Long?,
+    onSelectCategory: (Long?) -> Unit,
+    onReorderCategories: (List<CategoryEntity>) -> Unit,
+    onEditCategory: (CategoryEntity) -> Unit,
+    onAddCategoryClick: () -> Unit
+) {
+    val extColors = LocalZametkiColors.current
+    val density = LocalDensity.current
+    val haptics = LocalHapticFeedback.current
+    val gapPx = with(density) { 8.dp.toPx() }
+    val scrollState = rememberScrollState()
+
+    var localList by remember { mutableStateOf(categories) }
+    var draggedId by remember { mutableStateOf<Long?>(null) }
+    var dragOffsetX by remember { mutableFloatStateOf(0f) }
+    val itemWidthsPx = remember { mutableStateMapOf<Long, Float>() }
+
+    LaunchedEffect(categories, draggedId) {
+        if (draggedId == null) {
+            localList = categories
+        }
+    }
+
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .horizontalScroll(scrollState, enabled = draggedId == null)
+            .padding(horizontal = 16.dp),
+        horizontalArrangement = Arrangement.spacedBy(8.dp),
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        // Fixed "Все" pill at start
+        CategoryChipPill(
+            label = "Все",
+            isSelected = selectedCategoryId == null,
+            isDragging = false,
+            onClick = { onSelectCategory(null) }
+        )
+
+        // User-orderable categories
+        localList.forEach { category ->
+            key(category.id) {
+                val isDraggingThis = draggedId == category.id
+
+                Box(
+                    modifier = Modifier
+                        .zIndex(if (isDraggingThis) 10f else 1f)
+                        .onSizeChanged { sz ->
+                            itemWidthsPx[category.id] = sz.width.toFloat()
+                        }
+                        .graphicsLayer {
+                            if (isDraggingThis) {
+                                translationX = dragOffsetX
+                                scaleX = 1.07f
+                                scaleY = 1.07f
+                            }
+                        }
+                        .pointerInput(category.id) {
+                            var maxAbsMoved = 0f
+                            var didSwapAny = false
+
+                            detectDragGesturesAfterLongPress(
+                                onDragStart = {
+                                    haptics.performHapticFeedback(HapticFeedbackType.LongPress)
+                                    draggedId = category.id
+                                    dragOffsetX = 0f
+                                    maxAbsMoved = 0f
+                                    didSwapAny = false
+                                },
+                                onDrag = { change, dragAmount ->
+                                    change.consume()
+                                    dragOffsetX += dragAmount.x
+                                    maxAbsMoved = maxOf(maxAbsMoved, abs(dragOffsetX))
+
+                                    val curIdx = localList.indexOfFirst { it.id == category.id }
+                                    if (curIdx != -1) {
+                                        // Check swap right
+                                        if (dragOffsetX > 0f && curIdx < localList.lastIndex) {
+                                            val rightCat = localList[curIdx + 1]
+                                            val rightW = itemWidthsPx[rightCat.id] ?: 160f
+                                            val threshold = (rightW + gapPx) * 0.55f
+                                            if (dragOffsetX > threshold) {
+                                                val mut = localList.toMutableList()
+                                                mut[curIdx] = rightCat
+                                                mut[curIdx + 1] = localList[curIdx]
+                                                localList = mut
+                                                dragOffsetX -= (rightW + gapPx)
+                                                didSwapAny = true
+                                                haptics.performHapticFeedback(
+                                                    HapticFeedbackType.TextHandleMove
+                                                )
+                                            }
+                                        } else if (dragOffsetX < 0f && curIdx > 0) {
+                                            // Check swap left
+                                            val leftCat = localList[curIdx - 1]
+                                            val leftW = itemWidthsPx[leftCat.id] ?: 160f
+                                            val threshold = -((leftW + gapPx) * 0.55f)
+                                            if (dragOffsetX < threshold) {
+                                                val mut = localList.toMutableList()
+                                                mut[curIdx] = leftCat
+                                                mut[curIdx - 1] = localList[curIdx]
+                                                localList = mut
+                                                dragOffsetX += (leftW + gapPx)
+                                                didSwapAny = true
+                                                haptics.performHapticFeedback(
+                                                    HapticFeedbackType.TextHandleMove
+                                                )
+                                            }
+                                        }
+                                    }
+                                },
+                                onDragEnd = {
+                                    val finalOrder = localList
+                                    draggedId = null
+                                    dragOffsetX = 0f
+                                    if (didSwapAny) {
+                                        onReorderCategories(finalOrder)
+                                    } else if (maxAbsMoved < with(density) { 10.dp.toPx() }) {
+                                        // Long-press & release in place opens rename/delete modal
+                                        onEditCategory(category)
+                                    }
+                                },
+                                onDragCancel = {
+                                    val finalOrder = localList
+                                    draggedId = null
+                                    dragOffsetX = 0f
+                                    if (didSwapAny) {
+                                        onReorderCategories(finalOrder)
+                                    }
+                                }
+                            )
+                        }
+                ) {
+                    CategoryChipPill(
+                        label = category.name,
+                        isSelected = selectedCategoryId == category.id,
+                        isDragging = isDraggingThis,
+                        onClick = { onSelectCategory(category.id) }
+                    )
+                }
+            }
+        }
+
+        // "+ Категория" chip at end
+        Box(
+            modifier = Modifier
+                .height(35.dp)
+                .clip(RoundedCornerShape(18.dp))
+                .background(extColors.chipUnselectedBg)
+                .clickable(onClick = onAddCategoryClick)
+                .padding(horizontal = 12.dp),
+            contentAlignment = Alignment.Center
+        ) {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Icon(
+                    imageVector = Icons.Rounded.Add,
+                    contentDescription = "Добавить категорию",
+                    tint = extColors.chipUnselectedText,
+                    modifier = Modifier.size(16.dp)
+                )
+                Spacer(modifier = Modifier.width(3.dp))
+                Text(
+                    text = "Категория",
+                    color = extColors.chipUnselectedText,
+                    fontSize = 13.sp,
+                    fontWeight = FontWeight.Medium,
+                    maxLines = 1,
+                    softWrap = false
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun CategoryChipPill(
+    label: String,
+    isSelected: Boolean,
+    isDragging: Boolean,
+    onClick: () -> Unit
+) {
+    val extColors = LocalZametkiColors.current
+    val bg = if (isSelected) extColors.chipSelectedBg else extColors.chipUnselectedBg
+    val contentColor = if (isSelected) extColors.chipSelectedText else extColors.chipUnselectedText
+    val pillShape = RoundedCornerShape(18.dp)
+
+    Box(
+        modifier = Modifier
+            .height(35.dp)
+            .then(
+                if (isDragging) {
+                    Modifier
+                        .shadow(8.dp, pillShape)
+                        .border(1.8.dp, extColors.chipSelectedBg, pillShape)
+                } else {
+                    Modifier
+                }
+            )
+            .clip(pillShape)
+            .background(bg)
+            .clickable(onClick = onClick)
+            .padding(horizontal = 16.dp),
+        contentAlignment = Alignment.Center
+    ) {
+        Text(
+            text = label,
+            color = contentColor,
+            fontSize = 13.5.sp,
+            fontWeight = if (isSelected) FontWeight.SemiBold else FontWeight.Medium,
+            maxLines = 1,
+            softWrap = false
+        )
+    }
+}
+
 @Composable
 private fun SearchBarPill(
     query: String,
@@ -443,19 +675,19 @@ private fun SearchBarPill(
 
     Row(
         modifier = modifier
-            .height(50.dp)
-            .clip(RoundedCornerShape(25.dp))
+            .height(44.dp)
+            .clip(RoundedCornerShape(22.dp))
             .background(extColors.searchBarBg)
-            .padding(horizontal = 16.dp),
+            .padding(horizontal = 14.dp),
         verticalAlignment = Alignment.CenterVertically
     ) {
         Icon(
             imageVector = Icons.Outlined.Search,
             contentDescription = "Поиск",
             tint = extColors.searchBarIcon,
-            modifier = Modifier.size(23.dp)
+            modifier = Modifier.size(20.dp)
         )
-        Spacer(modifier = Modifier.width(12.dp))
+        Spacer(modifier = Modifier.width(10.dp))
         Box(
             modifier = Modifier.weight(1f),
             contentAlignment = Alignment.CenterStart
@@ -464,7 +696,8 @@ private fun SearchBarPill(
                 Text(
                     text = "Поиск по заметкам",
                     color = extColors.searchBarPlaceholder,
-                    fontSize = 16.sp
+                    fontSize = 14.5.sp,
+                    maxLines = 1
                 )
             }
             BasicTextField(
@@ -473,7 +706,7 @@ private fun SearchBarPill(
                 singleLine = true,
                 textStyle = TextStyle(
                     color = MaterialTheme.colorScheme.onBackground,
-                    fontSize = 16.sp
+                    fontSize = 14.5.sp
                 ),
                 cursorBrush = SolidColor(MaterialTheme.colorScheme.primary),
                 modifier = Modifier.fillMaxWidth()
@@ -487,80 +720,15 @@ private fun SearchBarPill(
         ) {
             IconButton(
                 onClick = { onQueryChange("") },
-                modifier = Modifier.size(34.dp)
+                modifier = Modifier.size(30.dp)
             ) {
                 Icon(
                     imageVector = Icons.Outlined.Close,
                     contentDescription = "Очистить поиск",
                     tint = extColors.searchBarIcon,
-                    modifier = Modifier.size(20.dp)
+                    modifier = Modifier.size(18.dp)
                 )
             }
-        }
-    }
-}
-
-@OptIn(ExperimentalFoundationApi::class)
-@Composable
-private fun CategoryChip(
-    label: String,
-    isSelected: Boolean,
-    onClick: () -> Unit,
-    onLongClick: (() -> Unit)? = null
-) {
-    val extColors = LocalZametkiColors.current
-    val bg = if (isSelected) extColors.chipSelectedBg else extColors.chipUnselectedBg
-    val contentColor = if (isSelected) extColors.chipSelectedText else extColors.chipUnselectedText
-
-    Box(
-        modifier = Modifier
-            .height(40.dp)
-            .clip(RoundedCornerShape(20.dp))
-            .background(bg)
-            .combinedClickable(
-                onClick = onClick,
-                onLongClick = onLongClick
-            )
-            .padding(horizontal = 20.dp),
-        contentAlignment = Alignment.Center
-    ) {
-        Text(
-            text = label,
-            color = contentColor,
-            fontSize = 15.sp,
-            fontWeight = if (isSelected) FontWeight.Bold else FontWeight.Medium
-        )
-    }
-}
-
-@Composable
-private fun AddCategoryChip(
-    onClick: () -> Unit
-) {
-    val extColors = LocalZametkiColors.current
-    Box(
-        modifier = Modifier
-            .height(40.dp)
-            .clip(RoundedCornerShape(20.dp))
-            .background(extColors.chipUnselectedBg)
-            .clickable(onClick = onClick)
-            .padding(horizontal = 14.dp),
-        contentAlignment = Alignment.Center
-    ) {
-        Row(verticalAlignment = Alignment.CenterVertically) {
-            Icon(
-                imageVector = Icons.Rounded.Add,
-                contentDescription = "Добавить категорию",
-                tint = extColors.chipUnselectedText,
-                modifier = Modifier.size(18.dp)
-            )
-            Spacer(modifier = Modifier.width(4.dp))
-            Text(
-                text = "Категория",
-                color = extColors.chipUnselectedText,
-                fontSize = 14.sp,
-                fontWeight = FontWeight.Medium
-            )
         }
     }
 }
@@ -581,7 +749,7 @@ private fun EmptyNotesPlaceholder(
             style = MaterialTheme.typography.titleLarge,
             color = MaterialTheme.colorScheme.onBackground
         )
-        Spacer(modifier = Modifier.height(8.dp))
+        Spacer(modifier = Modifier.height(6.dp))
         Text(
             text = if (isSearching) {
                 "Попробуйте изменить поисковый запрос или выбрать категорию «Все»"
@@ -604,7 +772,7 @@ fun CreateCategoryDialog(
 
     AlertDialog(
         onDismissRequest = onDismiss,
-        title = { Text("Новая категория") },
+        title = { Text("Новая категория", fontSize = 18.sp) },
         text = {
             OutlinedTextField(
                 value = text,
@@ -642,9 +810,9 @@ private fun ManageCategoryDialog(
 
     AlertDialog(
         onDismissRequest = onDismiss,
-        title = { Text("Категория «${category.name}»") },
+        title = { Text("Категория «${category.name}»", fontSize = 18.sp) },
         text = {
-            Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
                 OutlinedTextField(
                     value = text,
                     onValueChange = { text = it },
@@ -653,7 +821,7 @@ private fun ManageCategoryDialog(
                     modifier = Modifier.fillMaxWidth()
                 )
                 Text(
-                    text = "При удалении категории сами заметки не удаляются и остаются во вкладке «Все».",
+                    text = "Совет: чтобы поменять порядок категорий, зажмите чип категории на главном экране и перетащите влево или вправо.",
                     style = MaterialTheme.typography.labelMedium,
                     color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
@@ -703,30 +871,29 @@ private fun MultiNoteActionsSheet(
             modifier = Modifier
                 .fillMaxWidth()
                 .navigationBarsPadding()
-                .padding(horizontal = 20.dp, vertical = 8.dp)
+                .padding(horizontal = 20.dp, vertical = 6.dp)
         ) {
             Text(
                 text = "Действия с выбранными ($selectedCount)",
                 style = MaterialTheme.typography.titleMedium
             )
-            Spacer(modifier = Modifier.height(16.dp))
+            Spacer(modifier = Modifier.height(14.dp))
 
-            // 1. Batch Color Picker
             Text(
                 text = "Изменить цвет карточек",
                 style = MaterialTheme.typography.labelMedium,
                 color = MaterialTheme.colorScheme.onSurfaceVariant
             )
-            Spacer(modifier = Modifier.height(10.dp))
+            Spacer(modifier = Modifier.height(8.dp))
 
             LazyRow(
-                horizontalArrangement = Arrangement.spacedBy(12.dp)
+                horizontalArrangement = Arrangement.spacedBy(10.dp)
             ) {
                 items(NoteCardPalette.presets, key = { it.index }) { spec ->
                     val swatchBg = if (extColors.isDark) spec.darkBg else spec.lightBg
                     Box(
                         modifier = Modifier
-                            .size(42.dp)
+                            .size(38.dp)
                             .clip(CircleShape)
                             .background(swatchBg)
                             .border(1.5.dp, extColors.divider, CircleShape)
@@ -735,15 +902,14 @@ private fun MultiNoteActionsSheet(
                 }
             }
 
-            Spacer(modifier = Modifier.height(18.dp))
+            Spacer(modifier = Modifier.height(16.dp))
 
-            // 2. Batch Category Assignment
             Text(
                 text = "Переместить в категорию",
                 style = MaterialTheme.typography.labelMedium,
                 color = MaterialTheme.colorScheme.onSurfaceVariant
             )
-            Spacer(modifier = Modifier.height(10.dp))
+            Spacer(modifier = Modifier.height(8.dp))
 
             LazyRow(
                 horizontalArrangement = Arrangement.spacedBy(8.dp)
@@ -751,34 +917,34 @@ private fun MultiNoteActionsSheet(
                 item(key = "batch_cat_none") {
                     Box(
                         modifier = Modifier
-                            .height(36.dp)
-                            .clip(RoundedCornerShape(18.dp))
+                            .height(34.dp)
+                            .clip(RoundedCornerShape(17.dp))
                             .background(extColors.chipUnselectedBg)
                             .clickable { onAssignCategory(null) }
-                            .padding(horizontal = 14.dp),
+                            .padding(horizontal = 13.dp),
                         contentAlignment = Alignment.Center
                     ) {
                         Text(
                             text = "Без категории",
                             color = extColors.chipUnselectedText,
-                            fontSize = 13.5.sp
+                            fontSize = 13.sp
                         )
                     }
                 }
                 items(categories, key = { "batch_cat_${it.id}" }) { cat ->
                     Box(
                         modifier = Modifier
-                            .height(36.dp)
-                            .clip(RoundedCornerShape(18.dp))
+                            .height(34.dp)
+                            .clip(RoundedCornerShape(17.dp))
                             .background(extColors.chipUnselectedBg)
                             .clickable { onAssignCategory(cat.id) }
-                            .padding(horizontal = 14.dp),
+                            .padding(horizontal = 13.dp),
                         contentAlignment = Alignment.Center
                     ) {
                         Text(
                             text = cat.name,
                             color = extColors.chipUnselectedText,
-                            fontSize = 13.5.sp,
+                            fontSize = 13.sp,
                             fontWeight = FontWeight.Medium
                         )
                     }
@@ -786,11 +952,11 @@ private fun MultiNoteActionsSheet(
                 item(key = "batch_cat_new") {
                     Box(
                         modifier = Modifier
-                            .height(36.dp)
-                            .clip(RoundedCornerShape(18.dp))
-                            .border(1.dp, extColors.divider, RoundedCornerShape(18.dp))
+                            .height(34.dp)
+                            .clip(RoundedCornerShape(17.dp))
+                            .border(1.dp, extColors.divider, RoundedCornerShape(17.dp))
                             .clickable(onClick = onCreateNewCategory)
-                            .padding(horizontal = 12.dp),
+                            .padding(horizontal = 11.dp),
                         contentAlignment = Alignment.Center
                     ) {
                         Row(verticalAlignment = Alignment.CenterVertically) {
@@ -798,58 +964,56 @@ private fun MultiNoteActionsSheet(
                                 imageVector = Icons.Rounded.Add,
                                 contentDescription = null,
                                 tint = extColors.chipUnselectedText,
-                                modifier = Modifier.size(16.dp)
+                                modifier = Modifier.size(15.dp)
                             )
-                            Spacer(modifier = Modifier.width(4.dp))
+                            Spacer(modifier = Modifier.width(3.dp))
                             Text(
                                 text = "Новая",
                                 color = extColors.chipUnselectedText,
-                                fontSize = 13.5.sp
+                                fontSize = 13.sp
                             )
                         }
                     }
                 }
             }
 
-            Spacer(modifier = Modifier.height(16.dp))
+            Spacer(modifier = Modifier.height(14.dp))
 
-            // 3. Batch Pin / Unpin
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
                     .clip(RoundedCornerShape(12.dp))
                     .clickable(onClick = onApplyPin)
-                    .padding(vertical = 14.dp, horizontal = 8.dp),
+                    .padding(vertical = 12.dp, horizontal = 8.dp),
                 verticalAlignment = Alignment.CenterVertically
             ) {
                 UprightPushPinIcon(
                     tint = MaterialTheme.colorScheme.onSurface,
                     filled = shouldPin,
-                    sizeDp = 21.dp
+                    sizeDp = 19.dp
                 )
-                Spacer(modifier = Modifier.width(14.dp))
+                Spacer(modifier = Modifier.width(12.dp))
                 Text(
                     text = if (shouldPin) "Закрепить выбранные" else "Открепить выбранные",
                     style = MaterialTheme.typography.bodyLarge
                 )
             }
 
-            // 4. Batch Delete
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
                     .clip(RoundedCornerShape(12.dp))
                     .clickable(onClick = onDeleteSelected)
-                    .padding(vertical = 14.dp, horizontal = 8.dp),
+                    .padding(vertical = 12.dp, horizontal = 8.dp),
                 verticalAlignment = Alignment.CenterVertically
             ) {
                 Icon(
                     imageVector = Icons.Outlined.Delete,
                     contentDescription = null,
                     tint = MaterialTheme.colorScheme.error,
-                    modifier = Modifier.size(22.dp)
+                    modifier = Modifier.size(20.dp)
                 )
-                Spacer(modifier = Modifier.width(14.dp))
+                Spacer(modifier = Modifier.width(12.dp))
                 Text(
                     text = "Удалить выбранные ($selectedCount)",
                     style = MaterialTheme.typography.bodyLarge,

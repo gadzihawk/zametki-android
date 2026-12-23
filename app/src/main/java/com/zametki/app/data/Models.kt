@@ -28,9 +28,10 @@ data class NotePhoto(
     val path: String,
     val xDp: Float = 18f,
     val yDp: Float = 120f,
-    val widthDp: Float = 230f,
-    val heightDp: Float = 172f,
-    val aspectRatio: Float = 1.333f
+    val widthDp: Float = 220f,
+    val heightDp: Float = 165f,
+    val aspectRatio: Float = 1.333f,
+    val rotationDeg: Float = 0f
 )
 
 /**

@@ -52,7 +52,8 @@ class NotesLogicTest {
             yDp = 168f,
             widthDp = 260f,
             heightDp = 195f,
-            aspectRatio = 1.333f
+            aspectRatio = 1.333f,
+            rotationDeg = -27.5f
         )
         val encodedPhotos = NoteJsonCodec.encodePhotos(listOf(photo))
         val decodedPhotos = NoteJsonCodec.decodePhotos(encodedPhotos)
@@ -60,6 +61,7 @@ class NotesLogicTest {
         assertEquals(42.5f, decodedPhotos.first().xDp, 0.001f)
         assertEquals(168f, decodedPhotos.first().yDp, 0.001f)
         assertEquals(260f, decodedPhotos.first().widthDp, 0.001f)
+        assertEquals(-27.5f, decodedPhotos.first().rotationDeg, 0.001f)
 
         // Legacy v1.0.0 List<String> JSON compatibility
         val legacyDecoded = NoteJsonCodec.decodePhotos("""["/data/legacy_img.jpg"]""")

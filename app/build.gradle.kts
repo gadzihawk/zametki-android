@@ -1,3 +1,5 @@
+import java.util.Properties
+
 plugins {
     id("com.android.application")
     id("org.jetbrains.kotlin.android")
@@ -14,8 +16,8 @@ android {
         applicationId = "com.zametki.app"
         minSdk = 26
         targetSdk = 35
-        versionCode = 2
-        versionName = "1.1.0"
+        versionCode = 3
+        versionName = "1.2.0"
 
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
         vectorDrawables {
@@ -23,15 +25,21 @@ android {
         }
     }
 
+    val keystorePropsFile = rootProject.file("keystore/keystore.properties")
     val hasLocalKeystore = rootProject.file("keystore/release.jks").exists()
 
     signingConfigs {
         if (hasLocalKeystore) {
+            val props = Properties().apply {
+                if (keystorePropsFile.exists()) {
+                    keystorePropsFile.inputStream().use { load(it) }
+                }
+            }
             create("release") {
                 storeFile = rootProject.file("keystore/release.jks")
-                storePassword = System.getenv("KEYSTORE_PASS") ?: ""
-                keyAlias = System.getenv("KEY_ALIAS") ?: "zametki_release"
-                keyPassword = System.getenv("KEY_PASS") ?: ""
+                storePassword = props.getProperty("storePassword") ?: System.getenv("KEYSTORE_PASS") ?: ""
+                keyAlias = props.getProperty("keyAlias") ?: System.getenv("KEY_ALIAS") ?: "zametki_release"
+                keyPassword = props.getProperty("keyPassword") ?: System.getenv("KEY_PASS") ?: ""
                 enableV1Signing = true
                 enableV2Signing = true
             }
@@ -95,22 +103,15 @@ dependencies {
     implementation("androidx.compose.material3:material3")
     implementation("androidx.compose.material:material-icons-extended")
 
-    // Local SQLite persistence via Room
     val roomVersion = "2.6.1"
     implementation("androidx.room:room-runtime:$roomVersion")
     implementation("androidx.room:room-ktx:$roomVersion")
     ksp("androidx.room:room-compiler:$roomVersion")
 
-    // Preferences persistence via DataStore
     implementation("androidx.datastore:datastore-preferences:1.1.1")
-
-    // JSON serialization for checklists and photo attachments
     implementation("org.jetbrains.kotlinx:kotlinx-serialization-json:1.7.3")
-
-    // Fast offline image loading & caching
     implementation("io.coil-kt:coil-compose:2.7.0")
 
-    // Unit testing
     testImplementation("junit:junit:4.13.2")
     testImplementation("org.jetbrains.kotlinx:kotlinx-coroutines-test:1.9.0")
     debugImplementation("androidx.compose.ui:ui-tooling")
