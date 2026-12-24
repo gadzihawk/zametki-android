@@ -86,7 +86,6 @@ fun NoteCard(
             accentColor = cardColors.accent,
             isDarkTheme = extColors.isDark,
             borderModifier = selectionBorderModifier,
-            timestampText = timestampText,
             onClick = onClick,
             onLongClick = onLongClick,
             modifier = modifier
@@ -259,7 +258,6 @@ private fun CoverPhotoNoteCard(
     accentColor: Color,
     isDarkTheme: Boolean,
     borderModifier: Modifier,
-    timestampText: String,
     onClick: () -> Unit,
     onLongClick: () -> Unit,
     modifier: Modifier = Modifier
@@ -288,83 +286,39 @@ private fun CoverPhotoNoteCard(
     ) {
         NotePhotoAsyncImage(
             path = coverImagePath,
-            contentDescription = note.title,
+            contentDescription = null,
             contentScale = ContentScale.Crop,
             modifier = Modifier.fillMaxSize()
         )
 
-        Box(
-            modifier = Modifier
-                .fillMaxSize()
-                .background(
-                    Brush.verticalGradient(
-                        0.0f to Color.Black.copy(alpha = 0.50f),
-                        0.26f to Color.Black.copy(alpha = 0.18f),
-                        0.55f to Color.Transparent,
-                        0.80f to Color.Black.copy(alpha = 0.16f),
-                        1.0f to Color.Black.copy(alpha = 0.55f)
-                    )
+        if (isSelectionMode) {
+            Box(
+                modifier = Modifier
+                    .align(Alignment.TopEnd)
+                    .padding(11.dp)
+            ) {
+                SelectionBadge(
+                    isSelected = isSelected,
+                    accentColor = selectionAccent,
+                    checkTint = selectionCheckTint,
+                    outlineColor = Color.White.copy(alpha = 0.90f)
                 )
-        )
-
-        Column(
-            modifier = Modifier
-                .fillMaxSize()
-                .padding(13.dp),
-            verticalArrangement = Arrangement.SpaceBetween
-        ) {
-            Column {
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.SpaceBetween
-                ) {
-                    Text(
-                        text = note.title.ifBlank { "Заметка" },
-                        style = MaterialTheme.typography.titleMedium.copy(
-                            fontSize = 16.sp,
-                            lineHeight = 20.sp,
-                            fontWeight = FontWeight.SemiBold
-                        ),
-                        color = Color.White,
-                        maxLines = 2,
-                        overflow = TextOverflow.Ellipsis,
-                        modifier = Modifier.weight(1f)
-                    )
-
-                    if (isSelectionMode) {
-                        Spacer(modifier = Modifier.width(6.dp))
-                        SelectionBadge(
-                            isSelected = isSelected,
-                            accentColor = selectionAccent,
-                            checkTint = selectionCheckTint,
-                            outlineColor = Color.White.copy(alpha = 0.85f)
-                        )
-                    } else if (note.isPinned) {
-                        Spacer(modifier = Modifier.width(6.dp))
-                        UprightPushPinIcon(
-                            tint = if (isDarkTheme) accentColor else Color(0xFFD6B4FC),
-                            sizeDp = 16.dp
-                        )
-                    }
-                }
-                if (note.content.isNotBlank()) {
-                    Spacer(modifier = Modifier.height(3.dp))
-                    Text(
-                        text = note.content,
-                        style = MaterialTheme.typography.bodyMedium.copy(fontSize = 13.2.sp),
-                        color = Color.White.copy(alpha = 0.90f),
-                        maxLines = 2,
-                        overflow = TextOverflow.Ellipsis
-                    )
-                }
             }
-
-            Text(
-                text = timestampText,
-                style = MaterialTheme.typography.labelMedium.copy(fontSize = 11.2.sp),
-                color = Color.White.copy(alpha = 0.86f)
-            )
+        } else if (note.isPinned) {
+            Box(
+                modifier = Modifier
+                    .align(Alignment.TopEnd)
+                    .padding(10.dp)
+                    .size(26.dp)
+                    .clip(CircleShape)
+                    .background(Color.Black.copy(alpha = 0.36f)),
+                contentAlignment = Alignment.Center
+            ) {
+                UprightPushPinIcon(
+                    tint = if (isDarkTheme) accentColor else Color(0xFFD6B4FC),
+                    sizeDp = 14.dp
+                )
+            }
         }
     }
 }

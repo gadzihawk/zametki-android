@@ -708,22 +708,8 @@ fun NoteEditorScreen(
                                     onTextChange = { newText ->
                                         viewModel.updateTextBlockText(block.id, newText)
                                     },
-                                    onPositionCommit = { nx, ny ->
-                                        viewModel.updateTextBlockPosition(
-                                            block.id,
-                                            nx,
-                                            ny,
-                                            canvasWidthDp
-                                        )
-                                    },
                                     onHeightMeasured = { hDp ->
                                         textBlockHeightsDp[block.id] = hDp
-                                    },
-                                    onDeleteBlock = {
-                                        viewModel.removeTextBlock(block.id)
-                                    },
-                                    onDraggingStateChange = { dragging ->
-                                        isManipulatingCanvasElement = dragging
                                     }
                                 )
                             }
