@@ -7,6 +7,7 @@ import androidx.lifecycle.viewModelScope
 import com.zametki.app.data.CategoryEntity
 import com.zametki.app.data.ChecklistItem
 import com.zametki.app.data.CoverCropConfig
+import com.zametki.app.data.NoteChecklistBlock
 import com.zametki.app.data.NoteEntity
 import com.zametki.app.data.NoteJsonCodec
 import com.zametki.app.data.NotePhoto
@@ -39,7 +40,7 @@ data class EditorUiState(
     val noteId: Long = 0L,
     val title: String = "",
     val textBlocks: List<NoteTextBlock> = emptyList(),
-    val checklist: List<ChecklistItem> = emptyList(),
+    val checklistBlocks: List<NoteChecklistBlock> = emptyList(),
     val photos: List<NotePhoto> = emptyList(),
     val coverConfig: CoverCropConfig? = null,
     val colorIndex: Int = 0,
@@ -52,13 +53,18 @@ data class EditorUiState(
     val isProcessingImage: Boolean = false,
     val selectedPhotoId: String? = null,
     val focusedTextBlockId: String? = null,
+    val activeFocusedTextBlockId: String? = null,
+    val activeFocusedChecklistTarget: Pair<String, String>? = null,
+    val isPlacingChecklist: Boolean = false,
     val pendingCoverCropSourcePath: String? = null,
-    val newlyAddedChecklistId: String? = null
+    val newlyAddedChecklistItemId: String? = null
 ) {
     fun isBlankDraft(): Boolean {
         return title.isBlank() &&
             textBlocks.none { it.text.isNotBlank() } &&
-            checklist.none { it.text.isNotBlank() } &&
+            checklistBlocks.none { block ->
+                block.items.any { it.text.isNotBlank() || it.isChecked }
+            } &&
             photos.isEmpty() &&
             coverConfig == null
     }
@@ -105,7 +111,7 @@ class NoteEditorViewModel(
                 val existing = repository.getNoteById(initialNoteId)
                 if (existing != null) {
                     val blocks = existing.textBlocks.ifEmpty {
-                        if (existing.photos.isEmpty()) {
+                        if (existing.photos.isEmpty() && existing.checklistBlocks.isEmpty()) {
                             listOf(NoteTextBlock(xDp = 18f, yDp = 8f, widthDp = 0f))
                         } else {
                             emptyList()
@@ -115,7 +121,7 @@ class NoteEditorViewModel(
                         noteId = existing.id,
                         title = existing.title,
                         textBlocks = blocks,
-                        checklist = existing.checklist,
+                        checklistBlocks = existing.checklistBlocks,
                         photos = existing.photos,
                         coverConfig = existing.coverConfig,
                         colorIndex = existing.colorIndex,
@@ -144,6 +150,16 @@ class NoteEditorViewModel(
         markDirtyAndScheduleSave()
     }
 
+    fun onTitleFocused() {
+        _state.update {
+            it.copy(
+                activeFocusedTextBlockId = null,
+                activeFocusedChecklistTarget = null,
+                selectedPhotoId = null
+            )
+        }
+    }
+
     // Free-form canvas text blocks management
     fun updateTextBlockText(blockId: String, newText: String) {
         _state.update { current ->
@@ -157,36 +173,19 @@ class NoteEditorViewModel(
         markDirtyAndScheduleSave()
     }
 
-    fun updateTextBlockPosition(blockId: String, xDp: Float, yDp: Float, canvasWidthDp: Float) {
-        _state.update { current ->
-            val adjustedWidth = computeAvailableTextWidthAt(xDp, yDp, canvasWidthDp, current.photos)
-            current.copy(
-                textBlocks = current.textBlocks.map { b ->
-                    if (b.id == blockId) {
-                        b.copy(xDp = xDp, yDp = yDp, widthDp = adjustedWidth)
-                    } else {
-                        b
-                    }
-                },
-                updatedAt = System.currentTimeMillis()
-            )
-        }
-        markDirtyAndScheduleSave()
-    }
-
-    fun removeTextBlock(blockId: String) {
-        _state.update { current ->
-            current.copy(
-                textBlocks = current.textBlocks.filterNot { it.id == blockId },
-                focusedTextBlockId = if (current.focusedTextBlockId == blockId) null else current.focusedTextBlockId,
-                updatedAt = System.currentTimeMillis()
-            )
-        }
-        markDirtyAndScheduleSave()
-    }
-
     fun consumeTextBlockFocusRequest() {
         _state.update { it.copy(focusedTextBlockId = null) }
+    }
+
+    fun onTextBlockFocused(blockId: String) {
+        _state.update {
+            it.copy(
+                selectedPhotoId = null,
+                isPlacingChecklist = false,
+                activeFocusedTextBlockId = blockId,
+                activeFocusedChecklistTarget = null
+            )
+        }
     }
 
     fun onTextBlockUnfocused(unfocusedBlockId: String) {
@@ -195,57 +194,33 @@ class NoteEditorViewModel(
             val filtered = current.textBlocks.filterNot { b ->
                 b.id == unfocusedBlockId && b.text.isBlank()
             }
-            val finalBlocks = if (filtered.isEmpty() && current.photos.isEmpty()) {
+            val finalBlocks = if (filtered.isEmpty() &&
+                current.photos.isEmpty() &&
+                current.checklistBlocks.isEmpty()
+            ) {
                 listOf(NoteTextBlock(xDp = 18f, yDp = 8f, widthDp = 0f))
             } else {
                 filtered
             }
-            current.copy(textBlocks = finalBlocks)
+            current.copy(
+                textBlocks = finalBlocks,
+                activeFocusedTextBlockId = if (current.activeFocusedTextBlockId == unfocusedBlockId) {
+                    null
+                } else {
+                    current.activeFocusedTextBlockId
+                }
+            )
         }
     }
 
-    /**
-     * Called when the user taps empty canvas space at (tapXDp, tapYDp) to write text there:
-     * above, below, to the left, or to the right of any photo!
-     */
     fun placeOrFocusTextBlockAt(tapXDp: Float, tapYDp: Float, canvasWidthDp: Float) {
-        val safeCanvasW = canvasWidthDp.coerceAtLeast(240f)
         _state.update { current ->
-            val photoBounds = current.photos.map { rotatedAabb(it) }
-
-            // Determine smart X, Y, and wrapping width around nearby photos on this horizontal band
-            val targetY = (tapYDp - 10f).coerceAtLeast(4f)
-            val overlappingPhotos = photoBounds.filter { (_, pTop, _, pBot) ->
-                targetY in (pTop - 18f)..(pBot + 10f)
-            }
-
-            var targetX: Float
-            var targetWidth: Float
-
-            if (overlappingPhotos.isNotEmpty()) {
-                // Check if user tapped to the left or right of an overlapping photo
-                val rightBlocking = overlappingPhotos
-                    .filter { (pLeft, _, _, _) -> pLeft > tapXDp + 16f }
-                    .minByOrNull { it[0] }
-                val leftBlocking = overlappingPhotos
-                    .filter { (_, _, pRight, _) -> pRight <= tapXDp + 12f }
-                    .maxByOrNull { it[2] }
-
-                targetX = when {
-                    leftBlocking != null -> max(leftBlocking[2] + 10f, if (tapXDp - leftBlocking[2] < 44f) leftBlocking[2] + 10f else tapXDp - 6f)
-                    tapXDp < 56f -> 18f
-                    else -> tapXDp - 6f
-                }.coerceIn(10f, (safeCanvasW - 68f).coerceAtLeast(10f))
-
-                val rightLimit = rightBlocking?.get(0)?.minus(10f) ?: (safeCanvasW - 14f)
-                targetWidth = (rightLimit - targetX).coerceAtLeast(64f)
-            } else {
-                // Above or below photos: snap near left edge to neat 18dp margin, or allow custom column X
-                targetX = if (tapXDp < 92f) 18f else (tapXDp - 6f).coerceAtMost(safeCanvasW - 80f)
-                targetWidth = 0f // full remaining width to right margin
-            }
-
-            // Reuse an existing nearby empty block if present, otherwise prune blank blocks and spawn a new one
+            val (targetX, targetY, targetWidth) = computeSmartPlacement(
+                tapXDp = tapXDp,
+                tapYDp = tapYDp,
+                canvasWidthDp = canvasWidthDp,
+                photos = current.photos
+            )
             val cleanBlocks = current.textBlocks.filter { it.text.isNotBlank() }
             val newBlock = NoteTextBlock(
                 id = UUID.randomUUID().toString(),
@@ -254,33 +229,338 @@ class NoteEditorViewModel(
                 yDp = targetY,
                 widthDp = targetWidth
             )
-
             current.copy(
                 textBlocks = cleanBlocks + newBlock,
                 focusedTextBlockId = newBlock.id,
+                activeFocusedTextBlockId = newBlock.id,
+                activeFocusedChecklistTarget = null,
+                isPlacingChecklist = false,
                 selectedPhotoId = null
             )
         }
     }
 
-    private fun computeAvailableTextWidthAt(
-        xDp: Float,
-        yDp: Float,
+    // Positioned Free-form Checklist Blocks management
+    fun onChecklistToolbarClick(measuredTextBlockHeights: Map<String, Float>) {
+        val current = _state.value
+
+        // 1. If already waiting for user to tap a spot on canvas, toggle off
+        if (current.isPlacingChecklist) {
+            _state.update { it.copy(isPlacingChecklist = false) }
+            return
+        }
+
+        // 2. If a checklist item is currently focused, add a new item right below it in that checklist block
+        val activeChecklist = current.activeFocusedChecklistTarget
+        if (activeChecklist != null) {
+            addChecklistItemToBlock(
+                blockId = activeChecklist.first,
+                afterItemId = activeChecklist.second
+            )
+            return
+        }
+
+        // 3. If a text block at a chosen position on the canvas is currently focused, create checklist right there!
+        val activeTextId = current.activeFocusedTextBlockId
+        val activeTextBlock = activeTextId?.let { id ->
+            current.textBlocks.firstOrNull { it.id == id }
+        }
+        if (activeTextBlock != null) {
+            val newItem = ChecklistItem(id = UUID.randomUUID().toString(), text = "", isChecked = false)
+            if (activeTextBlock.text.isBlank()) {
+                val newChecklistBlock = NoteChecklistBlock(
+                    id = UUID.randomUUID().toString(),
+                    items = listOf(newItem),
+                    xDp = activeTextBlock.xDp,
+                    yDp = activeTextBlock.yDp,
+                    widthDp = activeTextBlock.widthDp
+                )
+                _state.update { st ->
+                    st.copy(
+                        textBlocks = st.textBlocks.filterNot { it.id == activeTextBlock.id },
+                        checklistBlocks = st.checklistBlocks + newChecklistBlock,
+                        newlyAddedChecklistItemId = newItem.id,
+                        activeFocusedTextBlockId = null,
+                        activeFocusedChecklistTarget = newChecklistBlock.id to newItem.id,
+                        isPlacingChecklist = false,
+                        selectedPhotoId = null,
+                        updatedAt = System.currentTimeMillis()
+                    )
+                }
+            } else {
+                val trimmedText = activeTextBlock.text.trimEnd('\n', '\r')
+                val blockH = measuredTextBlockHeights[activeTextBlock.id]
+                    ?: ((trimmedText.count { it == '\n' } + 1) * 21f)
+                val spawnY = activeTextBlock.yDp + blockH + 8f
+                val newChecklistBlock = NoteChecklistBlock(
+                    id = UUID.randomUUID().toString(),
+                    items = listOf(newItem),
+                    xDp = activeTextBlock.xDp,
+                    yDp = spawnY,
+                    widthDp = activeTextBlock.widthDp
+                )
+                _state.update { st ->
+                    st.copy(
+                        textBlocks = st.textBlocks.map {
+                            if (it.id == activeTextBlock.id) it.copy(text = trimmedText) else it
+                        },
+                        checklistBlocks = st.checklistBlocks + newChecklistBlock,
+                        newlyAddedChecklistItemId = newItem.id,
+                        activeFocusedTextBlockId = null,
+                        activeFocusedChecklistTarget = newChecklistBlock.id to newItem.id,
+                        isPlacingChecklist = false,
+                        selectedPhotoId = null,
+                        updatedAt = System.currentTimeMillis()
+                    )
+                }
+            }
+            markDirtyAndScheduleSave()
+            return
+        }
+
+        // 4. Nothing focused yet -> arm "choose spot on canvas" mode so next tap places checklist right where tapped!
+        _state.update {
+            it.copy(
+                isPlacingChecklist = true,
+                selectedPhotoId = null
+            )
+        }
+    }
+
+    fun placeChecklistBlockAt(tapXDp: Float, tapYDp: Float, canvasWidthDp: Float) {
+        val newItem = ChecklistItem(id = UUID.randomUUID().toString(), text = "", isChecked = false)
+        _state.update { current ->
+            val (targetX, targetY, targetWidth) = computeSmartPlacement(
+                tapXDp = tapXDp,
+                tapYDp = tapYDp,
+                canvasWidthDp = canvasWidthDp,
+                photos = current.photos
+            )
+            val newBlock = NoteChecklistBlock(
+                id = UUID.randomUUID().toString(),
+                items = listOf(newItem),
+                xDp = targetX,
+                yDp = targetY,
+                widthDp = targetWidth
+            )
+            // Clean unused blank starter text blocks so canvas stays uncluttered
+            val cleanTextBlocks = current.textBlocks.filter { it.text.isNotBlank() }
+            current.copy(
+                textBlocks = cleanTextBlocks,
+                checklistBlocks = current.checklistBlocks + newBlock,
+                newlyAddedChecklistItemId = newItem.id,
+                activeFocusedTextBlockId = null,
+                activeFocusedChecklistTarget = newBlock.id to newItem.id,
+                isPlacingChecklist = false,
+                selectedPhotoId = null,
+                updatedAt = System.currentTimeMillis()
+            )
+        }
+        markDirtyAndScheduleSave()
+    }
+
+    fun onChecklistItemFocused(blockId: String, itemId: String) {
+        _state.update {
+            it.copy(
+                selectedPhotoId = null,
+                isPlacingChecklist = false,
+                activeFocusedTextBlockId = null,
+                activeFocusedChecklistTarget = blockId to itemId
+            )
+        }
+    }
+
+    fun onChecklistItemUnfocused(blockId: String, itemId: String) {
+        _state.update { current ->
+            val curTarget = current.activeFocusedChecklistTarget
+            if (curTarget?.first == blockId && curTarget.second == itemId) {
+                current.copy(activeFocusedChecklistTarget = null)
+            } else {
+                current
+            }
+        }
+    }
+
+    fun addChecklistItemToBlock(blockId: String, afterItemId: String? = null) {
+        val newItem = ChecklistItem(id = UUID.randomUUID().toString(), text = "", isChecked = false)
+        _state.update { current ->
+            val updatedBlocks = current.checklistBlocks.map { block ->
+                if (block.id != blockId) {
+                    block
+                } else {
+                    val list = block.items.toMutableList()
+                    val idx = if (afterItemId != null) {
+                        list.indexOfFirst { it.id == afterItemId }
+                    } else {
+                        -1
+                    }
+                    if (idx >= 0) {
+                        list.add(idx + 1, newItem)
+                    } else {
+                        list.add(newItem)
+                    }
+                    block.copy(items = list)
+                }
+            }
+            current.copy(
+                checklistBlocks = updatedBlocks,
+                newlyAddedChecklistItemId = newItem.id,
+                activeFocusedChecklistTarget = blockId to newItem.id,
+                isPlacingChecklist = false,
+                selectedPhotoId = null,
+                updatedAt = System.currentTimeMillis()
+            )
+        }
+        markDirtyAndScheduleSave()
+    }
+
+    fun consumeNewlyAddedChecklistFocus() {
+        _state.update { it.copy(newlyAddedChecklistItemId = null) }
+    }
+
+    fun updateChecklistItemText(blockId: String, itemId: String, newText: String) {
+        if (newText.contains('\n')) {
+            val lines = newText.split('\n')
+            val firstLine = lines.first()
+            val extraItems = lines.drop(1)
+                .map { it.trim() }
+                .filter { it.isNotEmpty() }
+                .map { ChecklistItem(text = it, isChecked = false) }
+
+            _state.update { current ->
+                val updatedBlocks = current.checklistBlocks.map { block ->
+                    if (block.id != blockId) {
+                        block
+                    } else {
+                        val result = mutableListOf<ChecklistItem>()
+                        for (item in block.items) {
+                            if (item.id == itemId) {
+                                result.add(item.copy(text = firstLine))
+                                result.addAll(extraItems)
+                            } else {
+                                result.add(item)
+                            }
+                        }
+                        block.copy(items = result)
+                    }
+                }
+                current.copy(checklistBlocks = updatedBlocks, updatedAt = System.currentTimeMillis())
+            }
+        } else {
+            _state.update { current ->
+                val updatedBlocks = current.checklistBlocks.map { block ->
+                    if (block.id != blockId) {
+                        block
+                    } else {
+                        block.copy(
+                            items = block.items.map {
+                                if (it.id == itemId) it.copy(text = newText) else it
+                            }
+                        )
+                    }
+                }
+                current.copy(
+                    checklistBlocks = updatedBlocks,
+                    updatedAt = System.currentTimeMillis()
+                )
+            }
+        }
+        markDirtyAndScheduleSave()
+    }
+
+    fun toggleChecklistItem(blockId: String, itemId: String) {
+        _state.update { current ->
+            val updatedBlocks = current.checklistBlocks.map { block ->
+                if (block.id != blockId) {
+                    block
+                } else {
+                    block.copy(
+                        items = block.items.map {
+                            if (it.id == itemId) it.copy(isChecked = !it.isChecked) else it
+                        }
+                    )
+                }
+            }
+            current.copy(
+                checklistBlocks = updatedBlocks,
+                updatedAt = System.currentTimeMillis()
+            )
+        }
+        markDirtyAndScheduleSave()
+    }
+
+    fun removeChecklistItem(blockId: String, itemId: String) {
+        _state.update { current ->
+            val updatedBlocks = current.checklistBlocks.mapNotNull { block ->
+                if (block.id != blockId) {
+                    block
+                } else {
+                    val remaining = block.items.filterNot { it.id == itemId }
+                    if (remaining.isEmpty()) null else block.copy(items = remaining)
+                }
+            }
+            val nextTextBlocks = if (updatedBlocks.isEmpty() &&
+                current.photos.isEmpty() &&
+                current.textBlocks.isEmpty()
+            ) {
+                listOf(NoteTextBlock(xDp = 18f, yDp = 8f, widthDp = 0f))
+            } else {
+                current.textBlocks
+            }
+            current.copy(
+                checklistBlocks = updatedBlocks,
+                textBlocks = nextTextBlocks,
+                activeFocusedChecklistTarget = if (current.activeFocusedChecklistTarget?.second == itemId) {
+                    null
+                } else {
+                    current.activeFocusedChecklistTarget
+                },
+                updatedAt = System.currentTimeMillis()
+            )
+        }
+        markDirtyAndScheduleSave()
+    }
+
+    private fun computeSmartPlacement(
+        tapXDp: Float,
+        tapYDp: Float,
         canvasWidthDp: Float,
         photos: List<NotePhoto>
-    ): Float {
-        val safeW = canvasWidthDp.coerceAtLeast(240f)
-        val blockingRight = photos
-            .map { rotatedAabb(it) }
-            .filter { (pLeft, pTop, _, pBot) ->
-                yDp in (pTop - 16f)..(pBot + 8f) && pLeft > xDp + 48f
-            }
-            .minByOrNull { it[0] }
-        return if (blockingRight != null) {
-            (blockingRight[0] - xDp - 10f).coerceAtLeast(64f)
-        } else {
-            0f
+    ): Triple<Float, Float, Float> {
+        val safeCanvasW = canvasWidthDp.coerceAtLeast(240f)
+        val photoBounds = photos.map { rotatedAabb(it) }
+        val targetY = (tapYDp - 10f).coerceAtLeast(4f)
+        val overlappingPhotos = photoBounds.filter { (_, pTop, _, pBot) ->
+            targetY in (pTop - 18f)..(pBot + 10f)
         }
+
+        val targetX: Float
+        val targetWidth: Float
+
+        if (overlappingPhotos.isNotEmpty()) {
+            val rightBlocking = overlappingPhotos
+                .filter { (pLeft, _, _, _) -> pLeft > tapXDp + 16f }
+                .minByOrNull { it[0] }
+            val leftBlocking = overlappingPhotos
+                .filter { (_, _, pRight, _) -> pRight <= tapXDp + 12f }
+                .maxByOrNull { it[2] }
+
+            targetX = when {
+                leftBlocking != null -> max(
+                    leftBlocking[2] + 10f,
+                    if (tapXDp - leftBlocking[2] < 44f) leftBlocking[2] + 10f else tapXDp - 6f
+                )
+                tapXDp < 56f -> 18f
+                else -> tapXDp - 6f
+            }.coerceIn(10f, (safeCanvasW - 84f).coerceAtLeast(10f))
+
+            val rightLimit = rightBlocking?.get(0)?.minus(10f) ?: (safeCanvasW - 14f)
+            targetWidth = (rightLimit - targetX).coerceAtLeast(64f)
+        } else {
+            targetX = if (tapXDp < 92f) 18f else (tapXDp - 6f).coerceAtMost(safeCanvasW - 110f)
+            targetWidth = 0f
+        }
+        return Triple(targetX, targetY, targetWidth)
     }
 
     private fun rotatedAabb(photo: NotePhoto): FloatArray {
@@ -331,91 +611,6 @@ class NoteEditorViewModel(
         }
     }
 
-    // Checklist management
-    fun addChecklistItem(afterItemId: String? = null) {
-        val newItem = ChecklistItem(id = UUID.randomUUID().toString(), text = "", isChecked = false)
-        _state.update { current ->
-            val list = current.checklist.toMutableList()
-            val idx = if (afterItemId != null) {
-                list.indexOfFirst { it.id == afterItemId }
-            } else {
-                -1
-            }
-            if (idx >= 0) {
-                list.add(idx + 1, newItem)
-            } else {
-                list.add(newItem)
-            }
-            current.copy(
-                checklist = list,
-                newlyAddedChecklistId = newItem.id,
-                selectedPhotoId = null,
-                updatedAt = System.currentTimeMillis()
-            )
-        }
-        markDirtyAndScheduleSave()
-    }
-
-    fun consumeNewlyAddedChecklistFocus() {
-        _state.update { it.copy(newlyAddedChecklistId = null) }
-    }
-
-    fun updateChecklistItemText(itemId: String, newText: String) {
-        if (newText.contains('\n')) {
-            val lines = newText.split('\n')
-            val firstLine = lines.first()
-            val extraItems = lines.drop(1)
-                .map { it.trim() }
-                .filter { it.isNotEmpty() }
-                .map { ChecklistItem(text = it, isChecked = false) }
-
-            _state.update { current ->
-                val result = mutableListOf<ChecklistItem>()
-                for (item in current.checklist) {
-                    if (item.id == itemId) {
-                        result.add(item.copy(text = firstLine))
-                        result.addAll(extraItems)
-                    } else {
-                        result.add(item)
-                    }
-                }
-                current.copy(checklist = result, updatedAt = System.currentTimeMillis())
-            }
-        } else {
-            _state.update { current ->
-                current.copy(
-                    checklist = current.checklist.map {
-                        if (it.id == itemId) it.copy(text = newText) else it
-                    },
-                    updatedAt = System.currentTimeMillis()
-                )
-            }
-        }
-        markDirtyAndScheduleSave()
-    }
-
-    fun toggleChecklistItem(itemId: String) {
-        _state.update { current ->
-            current.copy(
-                checklist = current.checklist.map {
-                    if (it.id == itemId) it.copy(isChecked = !it.isChecked) else it
-                },
-                updatedAt = System.currentTimeMillis()
-            )
-        }
-        markDirtyAndScheduleSave()
-    }
-
-    fun removeChecklistItem(itemId: String) {
-        _state.update { current ->
-            current.copy(
-                checklist = current.checklist.filterNot { it.id == itemId },
-                updatedAt = System.currentTimeMillis()
-            )
-        }
-        markDirtyAndScheduleSave()
-    }
-
     // Free-form movable, resizable & rotatable photos inside the note
     fun selectPhoto(photoId: String?) {
         _state.update { current ->
@@ -432,7 +627,10 @@ class NoteEditorViewModel(
                 current.copy(
                     photos = reordered,
                     selectedPhotoId = photoId,
-                    focusedTextBlockId = null
+                    focusedTextBlockId = null,
+                    activeFocusedTextBlockId = null,
+                    activeFocusedChecklistTarget = null,
+                    isPlacingChecklist = false
                 )
             }
         }
@@ -489,13 +687,15 @@ class NoteEditorViewModel(
                             aspectRatio = info.aspectRatio
                         )
                     }
-                    // Clean up unused blank starter text blocks so canvas around photo is completely free
                     val cleanBlocks = current.textBlocks.filter { it.text.isNotBlank() }
                     current.copy(
                         textBlocks = cleanBlocks,
                         photos = current.photos + added,
                         selectedPhotoId = added.last().id,
                         focusedTextBlockId = null,
+                        activeFocusedTextBlockId = null,
+                        activeFocusedChecklistTarget = null,
+                        isPlacingChecklist = false,
                         isProcessingImage = false,
                         updatedAt = System.currentTimeMillis()
                     )
@@ -514,11 +714,15 @@ class NoteEditorViewModel(
                 val lines = b.text.count { it == '\n' } + 1
                 b.yDp + lines * 22f + 20f
             } ?: 48f
+        val maxChecklistY = current.checklistBlocks
+            .maxOfOrNull { cb ->
+                cb.yDp + cb.items.size * 32f + 36f
+            } ?: 0f
         val existingPhotoBottom = current.photos.maxOfOrNull { it.yDp + 36f } ?: 0f
-        return max(maxTextY, existingPhotoBottom).coerceAtMost(360f)
+        return max(max(maxTextY, maxChecklistY), existingPhotoBottom).coerceAtMost(360f)
     }
 
-    // Cover photo & region picker workflow (accessible cleanly from top cover icon)
+    // Cover photo & region picker workflow
     fun importCoverSourceFromGallery(uri: Uri) {
         viewModelScope.launch {
             _state.update { it.copy(isProcessingImage = true) }
@@ -664,6 +868,9 @@ class NoteEditorViewModel(
                         photos = current.photos + newPhoto,
                         selectedPhotoId = newPhoto.id,
                         focusedTextBlockId = null,
+                        activeFocusedTextBlockId = null,
+                        activeFocusedChecklistTarget = null,
+                        isPlacingChecklist = false,
                         isProcessingImage = false,
                         updatedAt = System.currentTimeMillis()
                     )
@@ -677,7 +884,10 @@ class NoteEditorViewModel(
         val target = _state.value.photos.firstOrNull { it.id == photoId } ?: return
         _state.update { current ->
             val remainingPhotos = current.photos.filterNot { it.id == photoId }
-            val blocks = if (remainingPhotos.isEmpty() && current.textBlocks.isEmpty()) {
+            val blocks = if (remainingPhotos.isEmpty() &&
+                current.textBlocks.isEmpty() &&
+                current.checklistBlocks.isEmpty()
+            ) {
                 listOf(NoteTextBlock(xDp = 18f, yDp = 8f, widthDp = 0f))
             } else {
                 current.textBlocks
@@ -739,13 +949,15 @@ class NoteEditorViewModel(
 
             val nonBlankBlocks = snap.textBlocks.filter { it.text.isNotBlank() }
             val summarizedContent = NoteJsonCodec.summarizeBlocksToContent(nonBlankBlocks)
+            val flattenedChecklist = NoteJsonCodec.flattenChecklistBlocks(snap.checklistBlocks)
 
             val entity = NoteEntity(
                 id = snap.noteId,
                 title = snap.title.trimEnd(),
                 content = summarizedContent,
                 textBlocksJson = NoteJsonCodec.encodeTextBlocks(nonBlankBlocks),
-                checklistJson = NoteJsonCodec.encodeChecklist(snap.checklist),
+                checklistJson = NoteJsonCodec.encodeChecklist(flattenedChecklist),
+                checklistBlocksJson = NoteJsonCodec.encodeChecklistBlocks(snap.checklistBlocks),
                 imagePathsJson = NoteJsonCodec.encodePhotos(snap.photos),
                 isFullBleedImage = snap.coverConfig != null,
                 coverConfigJson = NoteJsonCodec.encodeCoverConfig(snap.coverConfig),

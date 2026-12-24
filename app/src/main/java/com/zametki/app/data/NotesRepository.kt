@@ -98,6 +98,11 @@ class NotesRepository(
             dao.updateCategories(reindexed)
         }
 
+    suspend fun setCategoryLayoutMode(categoryId: Long, isGridLayout: Boolean) =
+        withContext(Dispatchers.IO) {
+            dao.updateCategoryLayoutMode(categoryId, isGridLayout)
+        }
+
     suspend fun deleteCategory(categoryId: Long) = withContext(Dispatchers.IO) {
         dao.clearCategoryFromNotes(categoryId)
         dao.deleteCategoryById(categoryId)

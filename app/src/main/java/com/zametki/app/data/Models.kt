@@ -18,6 +18,19 @@ data class ChecklistItem(
 )
 
 /**
+ * Free-form checklist block positioned anywhere on the note canvas (above, below, left, or right of photos).
+ */
+@Immutable
+@Serializable
+data class NoteChecklistBlock(
+    val id: String = UUID.randomUUID().toString(),
+    val items: List<ChecklistItem> = emptyList(),
+    val xDp: Float = 18f,
+    val yDp: Float = 8f,
+    val widthDp: Float = 0f
+)
+
+/**
  * Free-form text block positioned anywhere on the note canvas (above, below, left, or right of photos).
  */
 @Immutable
@@ -67,7 +80,8 @@ data class CategoryEntity(
     @PrimaryKey(autoGenerate = true)
     val id: Long = 0,
     val name: String,
-    val sortOrder: Int = 0
+    val sortOrder: Int = 0,
+    val isGridLayout: Boolean = true
 )
 
 @Entity(
@@ -84,6 +98,7 @@ data class NoteEntity(
     val content: String = "",
     val textBlocksJson: String = "[]",
     val checklistJson: String = "[]",
+    val checklistBlocksJson: String = "[]",
     val imagePathsJson: String = "[]",
     val isFullBleedImage: Boolean = false,
     val coverConfigJson: String? = null,
@@ -102,6 +117,7 @@ data class NoteUiModel(
     val content: String,
     val textBlocks: List<NoteTextBlock>,
     val checklist: List<ChecklistItem>,
+    val checklistBlocks: List<NoteChecklistBlock>,
     val photos: List<NotePhoto>,
     val coverConfig: CoverCropConfig?,
     val colorIndex: Int,
@@ -120,6 +136,7 @@ data class NoteUiModel(
         if (textBlocks.any { it.text.contains(q, ignoreCase = true) }) return true
         if (categoryName?.contains(q, ignoreCase = true) == true) return true
         if (checklist.any { it.text.contains(q, ignoreCase = true) }) return true
+        if (checklistBlocks.any { block -> block.items.any { it.text.contains(q, ignoreCase = true) } }) return true
         return false
     }
 
@@ -128,6 +145,7 @@ data class NoteUiModel(
             content.isBlank() &&
             textBlocks.none { it.text.isNotBlank() } &&
             checklist.none { it.text.isNotBlank() } &&
+            checklistBlocks.none { block -> block.items.any { it.text.isNotBlank() } } &&
             photos.isEmpty() &&
             coverConfig == null
     }
@@ -148,6 +166,46 @@ object NoteJsonCodec {
     fun encodeChecklist(items: List<ChecklistItem>): String {
         if (items.isEmpty()) return "[]"
         return json.encodeToString(items)
+    }
+
+    fun decodeChecklistBlocks(
+        rawBlocksJson: String,
+        fallbackChecklistJson: String = "[]"
+    ): List<NoteChecklistBlock> {
+        if (rawBlocksJson.isNotBlank() && rawBlocksJson != "[]") {
+            val parsed = runCatching {
+                json.decodeFromString<List<NoteChecklistBlock>>(rawBlocksJson)
+            }.getOrDefault(emptyList())
+            if (parsed.isNotEmpty()) return parsed
+        }
+        val legacyItems = decodeChecklist(fallbackChecklistJson)
+        return if (legacyItems.isNotEmpty()) {
+            listOf(
+                NoteChecklistBlock(
+                    items = legacyItems,
+                    xDp = 18f,
+                    yDp = 8f,
+                    widthDp = 0f
+                )
+            )
+        } else {
+            emptyList()
+        }
+    }
+
+    fun encodeChecklistBlocks(blocks: List<NoteChecklistBlock>): String {
+        val cleaned = blocks.mapNotNull { block ->
+            val validItems = block.items.filter { it.text.isNotBlank() || it.isChecked }
+            if (validItems.isEmpty()) null else block.copy(items = validItems)
+        }
+        if (cleaned.isEmpty()) return "[]"
+        return json.encodeToString(cleaned)
+    }
+
+    fun flattenChecklistBlocks(blocks: List<NoteChecklistBlock>): List<ChecklistItem> {
+        return blocks
+            .sortedWith(compareBy<NoteChecklistBlock>({ (it.yDp / 24f).toInt() }, { it.xDp }))
+            .flatMap { block -> block.items.filter { it.text.isNotBlank() || it.isChecked } }
     }
 
     fun decodeTextBlocks(raw: String, fallbackContent: String = ""): List<NoteTextBlock> {
@@ -214,7 +272,28 @@ object NoteJsonCodec {
 
 fun NoteEntity.toUiModel(categoriesById: Map<Long, String>): NoteUiModel {
     val decodedPhotos = NoteJsonCodec.decodePhotos(imagePathsJson)
-    val decodedBlocks = NoteJsonCodec.decodeTextBlocks(textBlocksJson, content)
+    val decodedChecklistBlocks = NoteJsonCodec.decodeChecklistBlocks(
+        rawBlocksJson = checklistBlocksJson,
+        fallbackChecklistJson = checklistJson
+    )
+    val resolvedChecklist = NoteJsonCodec.flattenChecklistBlocks(decodedChecklistBlocks)
+        .ifEmpty { NoteJsonCodec.decodeChecklist(checklistJson) }
+
+    // Offset fallback legacy text slightly down if legacy checklist also occupies top (18f, 8f)
+    val decodedBlocks = NoteJsonCodec.decodeTextBlocks(textBlocksJson, content).let { blocks ->
+        if (textBlocksJson == "[]" &&
+            checklistBlocksJson == "[]" &&
+            decodedChecklistBlocks.isNotEmpty() &&
+            blocks.size == 1 &&
+            blocks.first().yDp <= 12f
+        ) {
+            val shiftY = 16f + resolvedChecklist.size * 34f
+            listOf(blocks.first().copy(yDp = shiftY))
+        } else {
+            blocks
+        }
+    }
+
     val resolvedContent = if (content.isNotBlank()) {
         content
     } else {
@@ -235,7 +314,8 @@ fun NoteEntity.toUiModel(categoriesById: Map<Long, String>): NoteUiModel {
         title = title,
         content = resolvedContent,
         textBlocks = decodedBlocks,
-        checklist = NoteJsonCodec.decodeChecklist(checklistJson),
+        checklist = resolvedChecklist,
+        checklistBlocks = decodedChecklistBlocks,
         photos = decodedPhotos,
         coverConfig = resolvedCover,
         colorIndex = colorIndex,

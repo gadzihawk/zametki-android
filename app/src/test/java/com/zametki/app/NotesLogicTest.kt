@@ -146,4 +146,41 @@ class NotesLogicTest {
             assertFalse(dark.background == light.background)
         }
     }
+
+    @Test
+    fun linkifyDetectsUrlsAccuratelyAndIgnoresEmailsAndTrailingPunctuation() {
+        val text = "Ссылки: https://kaspi.kz/shop, www.google.com и t.me/durov! Почта test@gmail.com не ссылка. Вики: https://ru.wikipedia.org/wiki/Дюна_(роман)."
+        val matches = com.zametki.app.util.LinkifyHelper.findUrls(text)
+        assertEquals(4, matches.size)
+        assertEquals("https://kaspi.kz/shop", matches[0].normalizedUrl)
+        assertEquals("https://www.google.com", matches[1].normalizedUrl)
+        assertEquals("https://t.me/durov", matches[2].normalizedUrl)
+        assertEquals("https://ru.wikipedia.org/wiki/Дюна_(роман)", matches[3].normalizedUrl)
+    }
+
+    @Test
+    fun positionedChecklistBlocksAndPerCategoryLayoutRoundTrip() {
+        val bottomList = com.zametki.app.data.NoteChecklistBlock(
+            xDp = 18f,
+            yDp = 340f,
+            items = listOf(ChecklistItem(text = "Нижний пункт", isChecked = false))
+        )
+        val rightList = com.zametki.app.data.NoteChecklistBlock(
+            xDp = 220f,
+            yDp = 120f,
+            widthDp = 140f,
+            items = listOf(ChecklistItem(text = "Пункт справа от фото", isChecked = true))
+        )
+        val raw = NoteJsonCodec.encodeChecklistBlocks(listOf(bottomList, rightList))
+        val decoded = NoteJsonCodec.decodeChecklistBlocks(raw)
+        assertEquals(2, decoded.size)
+
+        val flattened = NoteJsonCodec.flattenChecklistBlocks(decoded)
+        assertEquals(listOf("Пункт справа от фото", "Нижний пункт"), flattened.map { it.text })
+
+        val catGrid = com.zametki.app.data.CategoryEntity(id = 1, name = "Личное", isGridLayout = true)
+        val catList = catGrid.copy(id = 2, name = "Работа", isGridLayout = false)
+        assertTrue(catGrid.isGridLayout)
+        assertFalse(catList.isGridLayout)
+    }
 }

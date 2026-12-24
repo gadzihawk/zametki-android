@@ -263,7 +263,7 @@ fun HomeScreen(
                         ) {
                             IconButton(onClick = { viewModel.toggleLayoutMode() }) {
                                 LayoutToggleIcon(
-                                    isGrid = state.settings.isGridLayout,
+                                    isGrid = state.currentIsGridLayout,
                                     tint = MaterialTheme.colorScheme.onBackground,
                                     modifier = Modifier.size(22.dp)
                                 )
@@ -312,7 +312,7 @@ fun HomeScreen(
                         .padding(horizontal = 32.dp)
                 )
             } else {
-                val columns = if (state.settings.isGridLayout) 2 else 1
+                val columns = if (state.currentIsGridLayout) 2 else 1
                 LazyVerticalStaggeredGrid(
                     columns = StaggeredGridCells.Fixed(columns),
                     modifier = Modifier.fillMaxSize(),
@@ -332,7 +332,7 @@ fun HomeScreen(
                         val isCardSelected = state.selectedNoteIds.contains(note.id)
                         NoteCard(
                             note = note,
-                            isGridLayout = state.settings.isGridLayout,
+                            isGridLayout = state.currentIsGridLayout,
                             isSelectionMode = state.isSelectionMode,
                             isSelected = isCardSelected,
                             onClick = {

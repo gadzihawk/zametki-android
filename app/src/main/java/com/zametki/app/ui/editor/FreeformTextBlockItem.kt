@@ -20,8 +20,10 @@ import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.layout.onSizeChanged
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
+import androidx.compose.ui.text.TextLayoutResult
 import androidx.compose.ui.text.TextRange
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.input.KeyboardCapitalization
@@ -31,11 +33,14 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.zIndex
 import com.zametki.app.data.NoteTextBlock
+import com.zametki.app.util.LinkifyHelper
+import com.zametki.app.util.UrlHighlightVisualTransformation
+import com.zametki.app.util.openUrlOnLinkTap
 import kotlin.math.roundToInt
 
 /**
  * Clean, distraction-free editable text block positioned at (block.xDp, block.yDp) on the note canvas.
- * No floating close/drag pill appears above the text while typing.
+ * Highlights URLs in color live while typing and opens them when tapped.
  */
 @Composable
 fun FreeformTextBlockItem(
@@ -45,6 +50,7 @@ fun FreeformTextBlockItem(
     canvasWidthDp: Float,
     dynamicMaxWidthDp: Float,
     accentColor: Color,
+    linkColor: Color,
     textColor: Color,
     mutedColor: Color,
     onFocusConsumed: () -> Unit,
@@ -53,10 +59,12 @@ fun FreeformTextBlockItem(
     onTextChange: (String) -> Unit,
     onHeightMeasured: (heightDp: Float) -> Unit
 ) {
+    val context = LocalContext.current
     val density = LocalDensity.current
     val keyboard = LocalSoftwareKeyboardController.current
     val focusRequester = remember { FocusRequester() }
     var isFocused by remember { mutableStateOf(false) }
+    var textLayoutResult by remember { mutableStateOf<TextLayoutResult?>(null) }
 
     var tfValue by remember(block.id) {
         mutableStateOf(
@@ -85,6 +93,9 @@ fun FreeformTextBlockItem(
         64f,
         (safeCanvasW - block.xDp - 12f).coerceAtLeast(64f)
     )
+    val urlTransformation = remember(linkColor) {
+        UrlHighlightVisualTransformation(linkColor = linkColor)
+    }
 
     Box(
         modifier = Modifier
@@ -121,6 +132,8 @@ fun FreeformTextBlockItem(
                 tfValue = newVal
                 onTextChange(newVal.text)
             },
+            visualTransformation = urlTransformation,
+            onTextLayout = { textLayoutResult = it },
             textStyle = TextStyle(
                 color = textColor,
                 fontSize = 14.8.sp,
@@ -132,6 +145,12 @@ fun FreeformTextBlockItem(
             cursorBrush = SolidColor(accentColor),
             modifier = Modifier
                 .fillMaxWidth()
+                .openUrlOnLinkTap(
+                    text = tfValue.text,
+                    isFieldFocused = isFocused,
+                    getLayout = { textLayoutResult },
+                    onOpenUrl = { url -> LinkifyHelper.openUrl(context, url) }
+                )
                 .focusRequester(focusRequester)
                 .onFocusChanged { fs ->
                     val nowFocused = fs.isFocused

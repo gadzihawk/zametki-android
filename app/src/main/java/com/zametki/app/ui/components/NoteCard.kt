@@ -4,6 +4,7 @@ import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.combinedClickable
+import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -24,14 +25,18 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.text.TextLayoutResult
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextDecoration
 import androidx.compose.ui.text.style.TextOverflow
@@ -45,6 +50,7 @@ import com.zametki.app.ui.editor.COVER_CARD_ASPECT_RATIO
 import com.zametki.app.ui.theme.LocalZametkiColors
 import com.zametki.app.ui.theme.NoteCardPalette
 import com.zametki.app.util.DateFormatter
+import com.zametki.app.util.LinkifyHelper
 import java.io.File
 
 @OptIn(ExperimentalFoundationApi::class)
@@ -59,8 +65,12 @@ fun NoteCard(
     modifier: Modifier = Modifier
 ) {
     val extColors = LocalZametkiColors.current
+    val context = LocalContext.current
     val cardColors = remember(note.colorIndex, extColors.isDark) {
         NoteCardPalette.resolve(note.colorIndex, extColors.isDark)
+    }
+    val linkColor = remember(extColors.isDark) {
+        LinkifyHelper.linkColor(extColors.isDark)
     }
     val cardShape = RoundedCornerShape(18.dp)
     val timestampText = remember(note.updatedAt) {
@@ -201,8 +211,13 @@ fun NoteCard(
                         CardChecklistPreviewRow(
                             item = item,
                             accentColor = cardColors.accent,
+                            linkColor = linkColor,
                             textColor = cardColors.body,
-                            mutedColor = cardColors.muted
+                            mutedColor = cardColors.muted,
+                            isSelectionMode = isSelectionMode,
+                            onCardClick = onClick,
+                            onCardLongClick = onLongClick,
+                            onOpenUrl = { url -> LinkifyHelper.openUrl(context, url) }
                         )
                     }
                     val remaining = note.checklist.size - visibleItems.size
@@ -223,15 +238,48 @@ fun NoteCard(
                     isGridLayout -> 6
                     else -> 4
                 }
+                val hasUrlsInContent = remember(note.content) {
+                    LinkifyHelper.findUrls(note.content).isNotEmpty()
+                }
+                val annotatedContent = remember(note.content, linkColor) {
+                    LinkifyHelper.buildHighlightedAnnotatedString(
+                        text = note.content,
+                        linkColor = linkColor
+                    )
+                }
+                var contentLayout by remember { mutableStateOf<TextLayoutResult?>(null) }
+
                 Text(
-                    text = note.content,
+                    text = annotatedContent,
                     style = MaterialTheme.typography.bodyMedium.copy(
                         fontSize = 13.5.sp,
                         lineHeight = 19.sp
                     ),
                     color = cardColors.body,
                     maxLines = maxLines,
-                    overflow = TextOverflow.Ellipsis
+                    overflow = TextOverflow.Ellipsis,
+                    onTextLayout = { contentLayout = it },
+                    modifier = if (hasUrlsInContent && !isSelectionMode) {
+                        Modifier.pointerInput(note.content, isSelectionMode) {
+                            detectTapGestures(
+                                onLongPress = { onLongClick() },
+                                onTap = { pos ->
+                                    val hitUrl = LinkifyHelper.hitTestUrlInLayout(
+                                        text = note.content,
+                                        layout = contentLayout,
+                                        tapPosition = pos
+                                    )
+                                    if (hitUrl != null) {
+                                        LinkifyHelper.openUrl(context, hitUrl)
+                                    } else {
+                                        onClick()
+                                    }
+                                }
+                            )
+                        }
+                    } else {
+                        Modifier
+                    }
                 )
                 Spacer(modifier = Modifier.height(11.dp))
             }
@@ -360,10 +408,26 @@ private fun SelectionBadge(
 private fun CardChecklistPreviewRow(
     item: ChecklistItem,
     accentColor: Color,
+    linkColor: Color,
     textColor: Color,
-    mutedColor: Color
+    mutedColor: Color,
+    isSelectionMode: Boolean,
+    onCardClick: () -> Unit,
+    onCardLongClick: () -> Unit,
+    onOpenUrl: (String) -> Unit
 ) {
     val boxShape = RoundedCornerShape(5.dp)
+    val hasUrls = remember(item.text) {
+        LinkifyHelper.findUrls(item.text).isNotEmpty()
+    }
+    val annotatedItemText = remember(item.text, linkColor, item.isChecked) {
+        LinkifyHelper.buildHighlightedAnnotatedString(
+            text = item.text,
+            linkColor = linkColor,
+            strikeThrough = item.isChecked
+        )
+    }
+    var itemLayout by remember { mutableStateOf<TextLayoutResult?>(null) }
 
     Row(
         modifier = Modifier.fillMaxWidth(),
@@ -393,14 +457,36 @@ private fun CardChecklistPreviewRow(
         }
         Spacer(modifier = Modifier.width(8.dp))
         Text(
-            text = item.text,
+            text = annotatedItemText,
             style = MaterialTheme.typography.bodyMedium.copy(
                 fontSize = 13.5.sp,
                 textDecoration = if (item.isChecked) TextDecoration.LineThrough else TextDecoration.None
             ),
             color = if (item.isChecked) mutedColor else textColor,
             maxLines = 1,
-            overflow = TextOverflow.Ellipsis
+            overflow = TextOverflow.Ellipsis,
+            onTextLayout = { itemLayout = it },
+            modifier = if (hasUrls && !isSelectionMode) {
+                Modifier.pointerInput(item.text, isSelectionMode) {
+                    detectTapGestures(
+                        onLongPress = { onCardLongClick() },
+                        onTap = { pos ->
+                            val hitUrl = LinkifyHelper.hitTestUrlInLayout(
+                                text = item.text,
+                                layout = itemLayout,
+                                tapPosition = pos
+                            )
+                            if (hitUrl != null) {
+                                onOpenUrl(hitUrl)
+                            } else {
+                                onCardClick()
+                            }
+                        }
+                    )
+                }
+            } else {
+                Modifier
+            }
         )
     }
 }

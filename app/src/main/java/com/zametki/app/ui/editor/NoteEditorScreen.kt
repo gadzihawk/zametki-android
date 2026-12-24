@@ -41,7 +41,6 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
-import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
@@ -69,7 +68,6 @@ import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
-import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableFloatStateOf
@@ -82,8 +80,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.focus.FocusRequester
-import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
@@ -99,7 +96,7 @@ import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.KeyboardCapitalization
-import androidx.compose.ui.text.style.TextDecoration
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.zIndex
@@ -107,14 +104,15 @@ import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
-import com.zametki.app.data.ChecklistItem
 import com.zametki.app.ui.components.NotePhotoAsyncImage
 import com.zametki.app.ui.components.OpenBookDecoration
 import com.zametki.app.ui.components.UprightPushPinIcon
 import com.zametki.app.ui.home.CreateCategoryDialog
 import com.zametki.app.ui.theme.LocalZametkiColors
 import com.zametki.app.ui.theme.NoteCardPalette
+import com.zametki.app.ui.theme.OnMintDark
 import com.zametki.app.util.DateFormatter
+import com.zametki.app.util.LinkifyHelper
 import kotlin.math.max
 
 @OptIn(ExperimentalMaterial3Api::class)
@@ -137,6 +135,9 @@ fun NoteEditorScreen(
     val cardColors = remember(state.colorIndex, extColors.isDark) {
         NoteCardPalette.resolve(state.colorIndex, extColors.isDark)
     }
+    val linkColor = remember(extColors.isDark) {
+        LinkifyHelper.linkColor(extColors.isDark)
+    }
     val editorBg = remember(state.colorIndex, extColors.isDark, cardColors) {
         if (state.colorIndex == 0) extColors.appBackground else cardColors.background
     }
@@ -149,8 +150,8 @@ fun NoteEditorScreen(
 
     var isManipulatingCanvasElement by remember { mutableStateOf(false) }
     val textBlockHeightsDp = remember { mutableStateMapOf<String, Float>() }
+    val checklistBlockHeightsDp = remember { mutableStateMapOf<String, Float>() }
 
-    // Tracks whether the current touch gesture began on a photo (so touching anywhere outside immediately clears photo selection!)
     var photoTouchToken by remember { mutableLongStateOf(0L) }
     var photoWasSelectedBeforeCurrentTap by remember { mutableStateOf(false) }
 
@@ -219,8 +220,6 @@ fun NoteEditorScreen(
     Box(
         modifier = Modifier
             .fillMaxSize()
-            // Global deselection detector: runs on Final pass after any child photo had a chance to increment photoTouchToken.
-            // If a pointer pressed down anywhere outside all photos while a photo was selected, immediately clear selection!
             .pointerInput(state.selectedPhotoId) {
                 awaitEachGesture {
                     val tokenAtStart = photoTouchToken
@@ -228,7 +227,6 @@ fun NoteEditorScreen(
                     val hadSelected = state.selectedPhotoId != null
                     photoWasSelectedBeforeCurrentTap = hadSelected
                     if (hadSelected) {
-                        // Wait until children process Initial/Main passes in this frame
                         val finalEvent = awaitPointerEvent(pass = PointerEventPass.Final)
                         if (photoTouchToken == tokenAtStart && finalEvent.changes.any { it.pressed }) {
                             viewModel.selectPhoto(null)
@@ -263,7 +261,6 @@ fun NoteEditorScreen(
                         }
 
                         Row(verticalAlignment = Alignment.CenterVertically) {
-                            // Top Cover Icon: single clean entry point for all cover configuration (Requirement 3)
                             IconButton(
                                 onClick = {
                                     focusManager.clearFocus()
@@ -402,11 +399,15 @@ fun NoteEditorScreen(
             bottomBar = {
                 EditorBottomToolbar(
                     updatedAt = state.updatedAt,
+                    isPlacingChecklist = state.isPlacingChecklist,
+                    accentColor = cardColors.accent,
                     textColor = cardColors.title,
                     mutedColor = cardColors.muted,
                     containerColor = editorBg,
                     onToggleColors = { showColorStrip = !showColorStrip },
-                    onAddChecklistItem = { viewModel.addChecklistItem() },
+                    onChecklistToolbarClick = {
+                        viewModel.onChecklistToolbarClick(textBlockHeightsDp)
+                    },
                     onAddPhotoToNote = {
                         focusManager.clearFocus()
                         showNotePhotoSheet = true
@@ -516,7 +517,7 @@ fun NoteEditorScreen(
                         }
                     }
 
-                    // 2. Note Title Input (no redundant cover banner inside note body!)
+                    // 2. Note Title Input
                     Box(
                         modifier = Modifier
                             .fillMaxWidth()
@@ -547,69 +548,20 @@ fun NoteEditorScreen(
                                 imeAction = ImeAction.Next
                             ),
                             cursorBrush = SolidColor(cardColors.accent),
-                            modifier = Modifier.fillMaxWidth()
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .onFocusChanged { fs ->
+                                    if (fs.isFocused) {
+                                        viewModel.onTitleFocused()
+                                    }
+                                }
                         )
                     }
 
                     Spacer(modifier = Modifier.height(10.dp))
 
-                    // 3. Optional Checklist Section
-                    if (state.checklist.isNotEmpty()) {
-                        Column(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .padding(horizontal = 18.dp),
-                            verticalArrangement = Arrangement.spacedBy(8.dp)
-                        ) {
-                            state.checklist.forEach { item ->
-                                EditorChecklistRow(
-                                    item = item,
-                                    shouldRequestFocus = state.newlyAddedChecklistId == item.id,
-                                    onFocusConsumed = viewModel::consumeNewlyAddedChecklistFocus,
-                                    accentColor = cardColors.accent,
-                                    textColor = cardColors.body,
-                                    mutedColor = cardColors.muted,
-                                    onToggleChecked = {
-                                        viewModel.toggleChecklistItem(item.id)
-                                    },
-                                    onTextChange = { newText ->
-                                        viewModel.updateChecklistItemText(item.id, newText)
-                                    },
-                                    onNextPressed = {
-                                        viewModel.addChecklistItem(afterItemId = item.id)
-                                    },
-                                    onRemove = { viewModel.removeChecklistItem(item.id) }
-                                )
-                            }
-
-                            Row(
-                                modifier = Modifier
-                                    .clip(RoundedCornerShape(10.dp))
-                                    .clickable { viewModel.addChecklistItem() }
-                                    .padding(vertical = 6.dp, horizontal = 4.dp),
-                                verticalAlignment = Alignment.CenterVertically
-                            ) {
-                                Icon(
-                                    imageVector = Icons.Rounded.Add,
-                                    contentDescription = null,
-                                    tint = cardColors.accent,
-                                    modifier = Modifier.size(18.dp)
-                                )
-                                Spacer(modifier = Modifier.width(8.dp))
-                                Text(
-                                    text = "Добавить пункт",
-                                    color = cardColors.muted,
-                                    fontSize = 14.sp,
-                                    fontWeight = FontWeight.Medium
-                                )
-                            }
-                        }
-
-                        Spacer(modifier = Modifier.height(12.dp))
-                    }
-
-                    // 4. True 2D Free-Form Note Canvas:
-                    // Tap ANYWHERE (above, below, left, or right of photos) to write right at that position!
+                    // 3. True 2D Free-Form Note Canvas:
+                    // Text blocks, Checklist blocks, and Movable/Resizable/Rotatable Photos can be placed ANYWHERE!
                     val maxPhotoBottomDp = remember(state.photos) {
                         state.photos.maxOfOrNull { it.yDp + it.heightDp + 220f } ?: 0f
                     }
@@ -617,7 +569,14 @@ fun NoteEditorScreen(
                         val h = textBlockHeightsDp[b.id] ?: ((b.text.count { it == '\n' } + 1) * 24f)
                         b.yDp + h + 200f
                     } ?: 0f
-                    val workspaceMinHeight = max(560f, max(maxPhotoBottomDp, maxTextBottomDp)).dp
+                    val maxChecklistBottomDp = state.checklistBlocks.maxOfOrNull { cb ->
+                        val h = checklistBlockHeightsDp[cb.id] ?: (cb.items.size * 34f + 40f)
+                        cb.yDp + h + 200f
+                    } ?: 0f
+                    val workspaceMinHeight = max(
+                        560f,
+                        max(maxPhotoBottomDp, max(maxTextBottomDp, maxChecklistBottomDp))
+                    ).dp
 
                     BoxWithConstraints(
                         modifier = Modifier
@@ -630,33 +589,46 @@ fun NoteEditorScreen(
                         Box(
                             modifier = Modifier
                                 .matchParentSize()
-                                .pointerInput(canvasWidthDp) {
+                                .pointerInput(canvasWidthDp, state.isPlacingChecklist) {
                                     detectTapGestures { tapOffsetPx ->
-                                        if (photoWasSelectedBeforeCurrentTap) {
-                                            // First tap after editing a photo simply dismisses photo selection cleanly (Requirement 1)
-                                            viewModel.selectPhoto(null)
-                                            focusManager.clearFocus()
-                                        } else {
-                                            // Tap anywhere on empty canvas spawns & focuses a text block right there (Requirement 2)!
-                                            val tapXDp = tapOffsetPx.x / density.density
-                                            val tapYDp = tapOffsetPx.y / density.density
-                                            viewModel.placeOrFocusTextBlockAt(
-                                                tapXDp = tapXDp,
-                                                tapYDp = tapYDp,
-                                                canvasWidthDp = canvasWidthDp
-                                            )
+                                        val tapXDp = tapOffsetPx.x / density.density
+                                        val tapYDp = tapOffsetPx.y / density.density
+
+                                        when {
+                                            state.isPlacingChecklist -> {
+                                                // Place new checklist right where the user tapped!
+                                                viewModel.placeChecklistBlockAt(
+                                                    tapXDp = tapXDp,
+                                                    tapYDp = tapYDp,
+                                                    canvasWidthDp = canvasWidthDp
+                                                )
+                                            }
+                                            photoWasSelectedBeforeCurrentTap -> {
+                                                viewModel.selectPhoto(null)
+                                                focusManager.clearFocus()
+                                            }
+                                            else -> {
+                                                viewModel.placeOrFocusTextBlockAt(
+                                                    tapXDp = tapXDp,
+                                                    tapYDp = tapYDp,
+                                                    canvasWidthDp = canvasWidthDp
+                                                )
+                                            }
                                         }
                                     }
                                 }
                         ) {
-                            // Subtle hint when canvas is completely empty
                             if (state.textBlocks.none { it.text.isNotBlank() } &&
                                 state.photos.isEmpty() &&
-                                state.checklist.isEmpty() &&
+                                state.checklistBlocks.isEmpty() &&
                                 state.textBlocks.isEmpty()
                             ) {
                                 Text(
-                                    text = "Текст заметки...",
+                                    text = if (state.isPlacingChecklist) {
+                                        "Нажмите в любое место, чтобы создать список..."
+                                    } else {
+                                        "Текст заметки..."
+                                    },
                                     style = TextStyle(fontSize = 14.8.sp, lineHeight = 21.sp),
                                     color = cardColors.muted.copy(alpha = 0.6f),
                                     modifier = Modifier.padding(start = 18.dp, top = 8.dp)
@@ -664,7 +636,7 @@ fun NoteEditorScreen(
                             }
                         }
 
-                        // Free-form Text Blocks Layer (above, below, left, or right of photos!)
+                        // Free-form Text Blocks Layer (with live URL coloring & click-to-open!)
                         state.textBlocks.forEachIndexed { idx, block ->
                             key(block.id) {
                                 val blockHeight = textBlockHeightsDp[block.id] ?: 26f
@@ -692,15 +664,17 @@ fun NoteEditorScreen(
                                     showPlaceholderIfEmpty = idx == 0 &&
                                         state.textBlocks.size == 1 &&
                                         state.photos.isEmpty() &&
-                                        state.checklist.isEmpty(),
+                                        state.checklistBlocks.isEmpty() &&
+                                        !state.isPlacingChecklist,
                                     canvasWidthDp = canvasWidthDp,
                                     dynamicMaxWidthDp = liveMaxWidthDp,
                                     accentColor = cardColors.accent,
+                                    linkColor = linkColor,
                                     textColor = cardColors.body,
                                     mutedColor = cardColors.muted,
                                     onFocusConsumed = viewModel::consumeTextBlockFocusRequest,
                                     onFocused = {
-                                        viewModel.selectPhoto(null)
+                                        viewModel.onTextBlockFocused(block.id)
                                     },
                                     onUnfocused = {
                                         viewModel.onTextBlockUnfocused(block.id)
@@ -710,6 +684,64 @@ fun NoteEditorScreen(
                                     },
                                     onHeightMeasured = { hDp ->
                                         textBlockHeightsDp[block.id] = hDp
+                                    }
+                                )
+                            }
+                        }
+
+                        // Positioned Checklist Blocks Layer (placed wherever the user chose!)
+                        state.checklistBlocks.forEach { cb ->
+                            key(cb.id) {
+                                val cbHeight = checklistBlockHeightsDp[cb.id]
+                                    ?: (cb.items.size * 32f + 34f)
+                                val liveMaxWidthDp = remember(
+                                    cb.xDp,
+                                    cb.yDp,
+                                    cb.widthDp,
+                                    cbHeight,
+                                    state.photos,
+                                    canvasWidthDp
+                                ) {
+                                    computeLiveBlockWidthDp(
+                                        blockX = cb.xDp,
+                                        blockY = cb.yDp,
+                                        blockH = cbHeight,
+                                        explicitWidth = cb.widthDp,
+                                        canvasWidthDp = canvasWidthDp,
+                                        photos = state.photos
+                                    )
+                                }
+
+                                FreeformChecklistBlockItem(
+                                    block = cb,
+                                    newlyAddedItemId = state.newlyAddedChecklistItemId,
+                                    canvasWidthDp = canvasWidthDp,
+                                    dynamicMaxWidthDp = liveMaxWidthDp,
+                                    accentColor = cardColors.accent,
+                                    linkColor = linkColor,
+                                    textColor = cardColors.body,
+                                    mutedColor = cardColors.muted,
+                                    onFocusConsumed = viewModel::consumeNewlyAddedChecklistFocus,
+                                    onItemFocused = { itemId ->
+                                        viewModel.onChecklistItemFocused(cb.id, itemId)
+                                    },
+                                    onItemUnfocused = { itemId ->
+                                        viewModel.onChecklistItemUnfocused(cb.id, itemId)
+                                    },
+                                    onToggleChecked = { itemId ->
+                                        viewModel.toggleChecklistItem(cb.id, itemId)
+                                    },
+                                    onItemTextChange = { itemId, newText ->
+                                        viewModel.updateChecklistItemText(cb.id, itemId, newText)
+                                    },
+                                    onAddNextItem = { afterId ->
+                                        viewModel.addChecklistItemToBlock(cb.id, afterId)
+                                    },
+                                    onRemoveItem = { itemId ->
+                                        viewModel.removeChecklistItem(cb.id, itemId)
+                                    },
+                                    onHeightMeasured = { hDp ->
+                                        checklistBlockHeightsDp[cb.id] = hDp
                                     }
                                 )
                             }
@@ -773,7 +805,6 @@ fun NoteEditorScreen(
         }
     }
 
-    // Bottom sheet for adding in-note free-form photos (bottom toolbar Image icon)
     if (showNotePhotoSheet) {
         ModalBottomSheet(
             onDismissRequest = { showNotePhotoSheet = false },
@@ -791,7 +822,7 @@ fun NoteEditorScreen(
                 )
                 Spacer(modifier = Modifier.height(4.dp))
                 Text(
-                    text = "Фото можно свободно двигать, вращать, менять размер и писать текст вокруг него",
+                    text = "Фото можно свободно двигать, вращать, менять размер и добавлять текст или списки вокруг него",
                     style = MaterialTheme.typography.labelMedium,
                     color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
@@ -857,7 +888,6 @@ fun NoteEditorScreen(
         }
     }
 
-    // Bottom sheet for Top Bar Cover Icon (handles region edit, choosing photo, or removing cover)
     if (showCoverOptionsSheet) {
         ModalBottomSheet(
             onDismissRequest = { showCoverOptionsSheet = false },
@@ -1034,111 +1064,15 @@ private fun EditorCategoryPill(
 }
 
 @Composable
-private fun EditorChecklistRow(
-    item: ChecklistItem,
-    shouldRequestFocus: Boolean,
-    onFocusConsumed: () -> Unit,
-    accentColor: Color,
-    textColor: Color,
-    mutedColor: Color,
-    onToggleChecked: () -> Unit,
-    onTextChange: (String) -> Unit,
-    onNextPressed: () -> Unit,
-    onRemove: () -> Unit
-) {
-    val focusRequester = remember { FocusRequester() }
-    val boxShape = RoundedCornerShape(5.5.dp)
-
-    LaunchedEffect(shouldRequestFocus) {
-        if (shouldRequestFocus) {
-            runCatching { focusRequester.requestFocus() }
-            onFocusConsumed()
-        }
-    }
-
-    Row(
-        modifier = Modifier.fillMaxWidth(),
-        verticalAlignment = Alignment.CenterVertically
-    ) {
-        Box(
-            modifier = Modifier
-                .size(20.dp)
-                .clip(boxShape)
-                .then(
-                    if (item.isChecked) {
-                        Modifier.background(accentColor)
-                    } else {
-                        Modifier.border(1.6.dp, textColor.copy(alpha = 0.8f), boxShape)
-                    }
-                )
-                .clickable(onClick = onToggleChecked),
-            contentAlignment = Alignment.Center
-        ) {
-            if (item.isChecked) {
-                Icon(
-                    imageVector = Icons.Rounded.Check,
-                    contentDescription = null,
-                    tint = Color(0xFF0A1D13),
-                    modifier = Modifier.size(14.dp)
-                )
-            }
-        }
-
-        Spacer(modifier = Modifier.width(10.dp))
-
-        Box(modifier = Modifier.weight(1f)) {
-            if (item.text.isEmpty()) {
-                Text(
-                    text = "Пункт списка",
-                    color = mutedColor.copy(alpha = 0.65f),
-                    fontSize = 14.8.sp
-                )
-            }
-            BasicTextField(
-                value = item.text,
-                onValueChange = onTextChange,
-                singleLine = true,
-                textStyle = TextStyle(
-                    color = if (item.isChecked) mutedColor else textColor,
-                    fontSize = 14.8.sp,
-                    textDecoration = if (item.isChecked) TextDecoration.LineThrough else TextDecoration.None
-                ),
-                keyboardOptions = KeyboardOptions(
-                    capitalization = KeyboardCapitalization.Sentences,
-                    imeAction = ImeAction.Next
-                ),
-                keyboardActions = KeyboardActions(
-                    onNext = { onNextPressed() }
-                ),
-                cursorBrush = SolidColor(accentColor),
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .focusRequester(focusRequester)
-            )
-        }
-
-        IconButton(
-            onClick = onRemove,
-            modifier = Modifier.size(28.dp)
-        ) {
-            Icon(
-                imageVector = Icons.Outlined.Close,
-                contentDescription = "Удалить пункт",
-                tint = mutedColor,
-                modifier = Modifier.size(16.dp)
-            )
-        }
-    }
-}
-
-@Composable
 private fun EditorBottomToolbar(
     updatedAt: Long,
+    isPlacingChecklist: Boolean,
+    accentColor: Color,
     textColor: Color,
     mutedColor: Color,
     containerColor: Color,
     onToggleColors: () -> Unit,
-    onAddChecklistItem: () -> Unit,
+    onChecklistToolbarClick: () -> Unit,
     onAddPhotoToNote: () -> Unit
 ) {
     Column(
@@ -1157,11 +1091,18 @@ private fun EditorBottomToolbar(
             horizontalArrangement = Arrangement.SpaceBetween
         ) {
             Row(verticalAlignment = Alignment.CenterVertically) {
-                IconButton(onClick = onAddChecklistItem) {
+                Box(
+                    modifier = Modifier
+                        .size(40.dp)
+                        .clip(RoundedCornerShape(12.dp))
+                        .background(if (isPlacingChecklist) accentColor else Color.Transparent)
+                        .clickable(onClick = onChecklistToolbarClick),
+                    contentAlignment = Alignment.Center
+                ) {
                     Icon(
                         imageVector = Icons.Outlined.CheckBox,
                         contentDescription = "Список с галочками",
-                        tint = textColor,
+                        tint = if (isPlacingChecklist) OnMintDark else textColor,
                         modifier = Modifier.size(21.dp)
                     )
                 }
@@ -1184,9 +1125,16 @@ private fun EditorBottomToolbar(
             }
 
             Text(
-                text = DateFormatter.formatNoteTimestamp(updatedAt),
-                color = mutedColor,
+                text = if (isPlacingChecklist) {
+                    "Нажмите, где создать список"
+                } else {
+                    DateFormatter.formatNoteTimestamp(updatedAt)
+                },
+                color = if (isPlacingChecklist) accentColor else mutedColor,
+                fontWeight = if (isPlacingChecklist) FontWeight.SemiBold else FontWeight.Normal,
                 fontSize = 11.5.sp,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
                 modifier = Modifier.padding(end = 10.dp)
             )
         }

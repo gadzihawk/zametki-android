@@ -61,6 +61,9 @@ interface NoteDao {
     @Update
     suspend fun updateCategories(categories: List<CategoryEntity>)
 
+    @Query("UPDATE categories SET isGridLayout = :isGridLayout WHERE id = :categoryId")
+    suspend fun updateCategoryLayoutMode(categoryId: Long, isGridLayout: Boolean)
+
     @Query("DELETE FROM categories WHERE id = :id")
     suspend fun deleteCategoryById(id: Long)
 }

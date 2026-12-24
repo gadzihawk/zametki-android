@@ -28,6 +28,7 @@ data class HomeUiState(
     val searchQuery: String = "",
     val selectedNoteIds: Set<Long> = emptySet(),
     val settings: AppSettings = AppSettings(),
+    val currentIsGridLayout: Boolean = true,
     val isReady: Boolean = false
 ) {
     val isSelectionMode: Boolean
@@ -72,15 +73,19 @@ class HomeViewModel(
     ) { (allNotes, filteredNotes, categories, catAndQuery), selectedIds, settings ->
         val existingIds = allNotes.mapTo(HashSet()) { it.id }
         val cleanSelectedIds = selectedIds.intersect(existingIds)
+        val activeCatId = catAndQuery.first
+        val activeCategory = activeCatId?.let { id -> categories.firstOrNull { it.id == id } }
+        val effectiveIsGrid = activeCategory?.isGridLayout ?: settings.isGridLayout
 
         HomeUiState(
             notes = filteredNotes,
             totalNotesCount = allNotes.size,
             categories = categories,
-            selectedCategoryId = catAndQuery.first,
+            selectedCategoryId = activeCatId,
             searchQuery = catAndQuery.second,
             selectedNoteIds = cleanSelectedIds,
             settings = settings,
+            currentIsGridLayout = effectiveIsGrid,
             isReady = true
         )
     }
@@ -113,9 +118,15 @@ class HomeViewModel(
     }
 
     fun toggleLayoutMode() {
+        val snapshot = uiState.value
+        val nextIsGrid = !snapshot.currentIsGridLayout
+        val catId = snapshot.selectedCategoryId
         viewModelScope.launch {
-            val current = uiState.value.settings.isGridLayout
-            prefs.setGridLayout(!current)
+            if (catId == null) {
+                prefs.setGridLayout(nextIsGrid)
+            } else {
+                repository.setCategoryLayoutMode(catId, nextIsGrid)
+            }
         }
     }
 
