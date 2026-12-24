@@ -11,20 +11,17 @@ import androidx.compose.foundation.gestures.calculateZoom
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.outlined.RotateRight
 import androidx.compose.material.icons.outlined.Close
 import androidx.compose.material.icons.outlined.Fullscreen
 import androidx.compose.material.icons.outlined.OpenInFull
-import androidx.compose.material.icons.outlined.RotateRight
-import androidx.compose.material.icons.outlined.Wallpaper
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -41,6 +38,7 @@ import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.input.pointer.PointerEventPass
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.input.pointer.positionChange
 import androidx.compose.ui.input.pointer.positionChanged
@@ -61,30 +59,22 @@ import kotlin.math.hypot
 import kotlin.math.roundToInt
 import kotlin.math.sin
 
-/**
- * Interactive free-form movable, resizable, and 360-degree rotatable photo inside the Note Editor.
- * - Drag with 1 finger to freely reposition anywhere on the note.
- * - Pinch & twist with 2 fingers to resize and freely rotate to any angle.
- * - Drag the bottom-right corner handle (⤡) with 1 finger to resize smoothly at any rotation angle.
- * - Drag the bottom-left rotation handle (↻) with 1 finger around the photo to freely rotate to any angle
- *   (or tap it quickly to rotate +90°).
- */
 @Composable
 fun FreeformPhotoItem(
     photo: NotePhoto,
     isSelected: Boolean,
     canvasWidthDp: Float,
     accentColor: Color,
+    onNotifyPhotoPointerDown: () -> Unit,
     onSelect: () -> Unit,
     onInteractionStateChange: (Boolean) -> Unit,
     onTransformCommit: (xDp: Float, yDp: Float, widthDp: Float, heightDp: Float, rotationDeg: Float) -> Unit,
-    onSetAsCover: () -> Unit,
     onOpenFullscreen: () -> Unit,
     onDelete: () -> Unit
 ) {
     val density = LocalDensity.current
     val safeCanvasW = canvasWidthDp.coerceAtLeast(240f)
-    val minWidthDp = 84f
+    val minWidthDp = 76f
     val maxWidthDp = (safeCanvasW - 16f).coerceAtLeast(minWidthDp)
     val aspect = photo.aspectRatio.coerceIn(0.25f, 4.0f)
 
@@ -102,6 +92,7 @@ fun FreeformPhotoItem(
         liveRot = photo.rotationDeg
     }
 
+    val currentOnNotifyDown by rememberUpdatedState(onNotifyPhotoPointerDown)
     val currentOnSelect by rememberUpdatedState(onSelect)
     val currentOnInteraction by rememberUpdatedState(onInteractionStateChange)
     val currentOnCommit by rememberUpdatedState(onTransformCommit)
@@ -110,10 +101,9 @@ fun FreeformPhotoItem(
     val handleSizeDp = 32.dp
     val handleRadiusPx = with(density) { (handleSizeDp / 2).toPx() }
 
-    // Outer unrotated container at (liveX, liveY) — prevents pointer coordinate feedback loops during rotation!
     Box(
         modifier = Modifier
-            .zIndex(if (isSelected) 10f else 2f)
+            .zIndex(if (isSelected) 12f else 4f)
             .offset {
                 IntOffset(
                     x = with(density) { liveX.dp.toPx() }.roundToInt(),
@@ -121,14 +111,22 @@ fun FreeformPhotoItem(
                 )
             }
             .size(width = liveW.dp, height = liveH.dp)
+            // Tag every pointer down inside this photo (or its overlay buttons) on Initial pass
+            // so root screen touch detector knows the user touched a photo rather than outside!
+            .pointerInput(photo.id) {
+                awaitEachGesture {
+                    awaitFirstDown(pass = PointerEventPass.Initial, requireUnconsumed = false)
+                    currentOnNotifyDown()
+                }
+            }
     ) {
-        // 1. Touch gesture surface (unrotated coordinate frame!) + Rotated visual photo surface inside
         Box(
             modifier = Modifier
                 .fillMaxSize()
                 .pointerInput(photo.id, maxWidthDp, aspect) {
                     awaitEachGesture {
                         awaitFirstDown(requireUnconsumed = false)
+                        currentOnNotifyDown()
                         currentOnSelect()
                         currentOnInteraction(true)
                         var transformed = false
@@ -141,15 +139,14 @@ fun FreeformPhotoItem(
 
                                 if (zoomChange != 1f || panChange != Offset.Zero || rotChange != 0f) {
                                     val newW = (liveW * zoomChange).coerceIn(minWidthDp, maxWidthDp)
-                                    val newH = (newW / aspect).coerceAtLeast(56f)
-                                    // Keep center stable while zooming
+                                    val newH = (newW / aspect).coerceAtLeast(52f)
                                     val dw = newW - liveW
                                     val dh = newH - liveH
                                     val panXDp = panChange.x / density.density - dw * 0.5f
                                     val panYDp = panChange.y / density.density - dh * 0.5f
 
-                                    val maxX = (safeCanvasW - newW * 0.4f).coerceAtLeast(0f)
-                                    val minX = (-newW * 0.6f).coerceAtMost(0f)
+                                    val maxX = (safeCanvasW - newW * 0.35f).coerceAtLeast(0f)
+                                    val minX = (-newW * 0.65f).coerceAtMost(0f)
 
                                     liveW = newW
                                     liveH = newH
@@ -176,7 +173,6 @@ fun FreeformPhotoItem(
                     }
                 }
         ) {
-            // Visual rotated photo card
             Box(
                 modifier = Modifier
                     .fillMaxSize()
@@ -184,7 +180,7 @@ fun FreeformPhotoItem(
                         rotationZ = liveRot
                     }
                     .shadow(
-                        elevation = if (isSelected) 10.dp else 3.dp,
+                        elevation = if (isSelected) 10.dp else 2.dp,
                         shape = photoShape
                     )
                     .clip(photoShape)
@@ -192,7 +188,7 @@ fun FreeformPhotoItem(
                         if (isSelected) {
                             Modifier.border(2.2.dp, accentColor, photoShape)
                         } else {
-                            Modifier.border(1.dp, Color.White.copy(alpha = 0.15f), photoShape)
+                            Modifier
                         }
                     )
             ) {
@@ -203,35 +199,7 @@ fun FreeformPhotoItem(
                     modifier = Modifier.fillMaxSize()
                 )
 
-                // Top action controls inside photo when selected
                 if (isSelected) {
-                    Row(
-                        modifier = Modifier
-                            .align(Alignment.TopStart)
-                            .padding(6.dp)
-                            .clip(RoundedCornerShape(12.dp))
-                            .background(Color.Black.copy(alpha = 0.72f))
-                            .clickable(onClick = onSetAsCover)
-                            .padding(horizontal = 8.dp, vertical = 4.dp),
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        Icon(
-                            imageVector = Icons.Outlined.Wallpaper,
-                            contentDescription = "Сделать обложкой",
-                            tint = accentColor,
-                            modifier = Modifier.size(13.dp)
-                        )
-                        Spacer(modifier = Modifier.width(4.dp))
-                        Text(
-                            text = "Обложка",
-                            color = Color.White,
-                            fontSize = 11.sp,
-                            fontWeight = FontWeight.SemiBold,
-                            maxLines = 1,
-                            softWrap = false
-                        )
-                    }
-
                     Row(
                         modifier = Modifier
                             .align(Alignment.TopEnd)
@@ -271,7 +239,6 @@ fun FreeformPhotoItem(
                         }
                     }
 
-                    // Quick 0° straighten badge when tilted
                     if (abs(liveRot) >= 1f) {
                         Box(
                             modifier = Modifier
@@ -299,7 +266,6 @@ fun FreeformPhotoItem(
             }
         }
 
-        // 2. Corner Handles placed in unrotated outer coordinates at the exact rotated corner positions!
         if (isSelected) {
             val wPx = with(density) { liveW.dp.toPx() }
             val hPx = with(density) { liveH.dp.toPx() }
@@ -309,7 +275,7 @@ fun FreeformPhotoItem(
             val cosA = cos(rad).toFloat()
             val sinA = sin(rad).toFloat()
 
-            // Rotated Bottom-Left corner -> 1-finger Free 360° Rotation Handle (↻)
+            // Bottom-Left rotated corner -> 1-finger Free 360° Rotation Handle (↻)
             val rotHandleCenterX = cx + (-cx) * cosA - cy * sinA
             val rotHandleCenterY = cy + (-cx) * sinA + cy * cosA
 
@@ -329,6 +295,7 @@ fun FreeformPhotoItem(
                     .pointerInput(photo.id) {
                         awaitEachGesture {
                             val down = awaitFirstDown(requireUnconsumed = false)
+                            currentOnNotifyDown()
                             down.consume()
                             currentOnInteraction(true)
 
@@ -340,7 +307,6 @@ fun FreeformPhotoItem(
                             val startCornerY = centerPxH + (-centerPxW) * sin(startRad).toFloat() +
                                 centerPxH * cos(startRad).toFloat()
 
-                            // Finger position in outer container space
                             var fingerX = (startCornerX - handleRadiusPx) + down.position.x
                             var fingerY = (startCornerY - handleRadiusPx) + down.position.y
                             val initialTouchAngle = Math.toDegrees(
@@ -374,7 +340,6 @@ fun FreeformPhotoItem(
                                             var nextRot = normalizeAngle(
                                                 initialPhotoRot + (curAngle - initialTouchAngle)
                                             )
-                                            // Gentle magnetic snap within ±2° of 0°, ±90°, 180°
                                             nextRot = snapCardinalAngle(nextRot)
                                             liveRot = nextRot
                                         }
@@ -383,7 +348,6 @@ fun FreeformPhotoItem(
                             } finally {
                                 currentOnInteraction(false)
                                 if (totalMovePx < with(density) { 6.dp.toPx() }) {
-                                    // Quick tap on rotation handle rotates +90°
                                     liveRot = normalizeAngle(((liveRot / 90f).roundToInt() + 1) * 90f)
                                 }
                                 currentOnCommit(liveX, liveY, liveW, liveH, liveRot)
@@ -393,14 +357,14 @@ fun FreeformPhotoItem(
                 contentAlignment = Alignment.Center
             ) {
                 Icon(
-                    imageVector = Icons.Outlined.RotateRight,
+                    imageVector = Icons.AutoMirrored.Outlined.RotateRight,
                     contentDescription = "Повернуть фото",
                     tint = OnMintDark,
                     modifier = Modifier.size(17.dp)
                 )
             }
 
-            // Rotated Bottom-Right corner -> 1-finger Radial Resize Handle (⤡, works at ANY rotation angle!)
+            // Bottom-Right rotated corner -> 1-finger Radial Resize Handle (⤡)
             val resizeHandleCenterX = cx + cx * cosA - cy * sinA
             val resizeHandleCenterY = cy + cx * sinA + cy * cosA
 
@@ -420,6 +384,7 @@ fun FreeformPhotoItem(
                     .pointerInput(photo.id, maxWidthDp, aspect) {
                         awaitEachGesture {
                             val down = awaitFirstDown(requireUnconsumed = false)
+                            currentOnNotifyDown()
                             down.consume()
                             currentOnInteraction(true)
 
@@ -458,9 +423,8 @@ fun FreeformPhotoItem(
                                             )
                                             val factor = (curRadius / startRadius).coerceIn(0.25f, 4f)
                                             val newW = (startW * factor).coerceIn(minWidthDp, maxWidthDp)
-                                            val newH = (newW / aspect).coerceAtLeast(56f)
+                                            val newH = (newW / aspect).coerceAtLeast(52f)
 
-                                            // Keep photo center anchored while resizing at any rotation angle
                                             val newX = (startX + (startW - newW) * 0.5f)
                                                 .coerceIn(-newW * 0.5f, (safeCanvasW - newW * 0.5f).coerceAtLeast(0f))
                                             val newY = (startY + (startH - newH) * 0.5f).coerceAtLeast(0f)

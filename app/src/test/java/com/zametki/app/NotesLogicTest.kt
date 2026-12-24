@@ -81,6 +81,18 @@ class NotesLogicTest {
         assertNotNull(decodedCover)
         assertEquals(0.12f, decodedCover!!.normLeft, 0.001f)
         assertEquals(0.95f, decodedCover.normBottom, 0.001f)
+
+        // Free-form text blocks above, beside, and below photo
+        val blocks = listOf(
+            com.zametki.app.data.NoteTextBlock(text = "Снизу под фото", xDp = 18f, yDp = 320f),
+            com.zametki.app.data.NoteTextBlock(text = "Сверху над фото", xDp = 18f, yDp = 10f),
+            com.zametki.app.data.NoteTextBlock(text = "Справа от фото", xDp = 210f, yDp = 140f, widthDp = 140f)
+        )
+        val encodedBlocks = NoteJsonCodec.encodeTextBlocks(blocks)
+        val decodedBlocks = NoteJsonCodec.decodeTextBlocks(encodedBlocks)
+        assertEquals(3, decodedBlocks.size)
+        val summary = NoteJsonCodec.summarizeBlocksToContent(decodedBlocks)
+        assertEquals("Сверху над фото\nСправа от фото\nСнизу под фото", summary)
     }
 
     @Test

@@ -18,8 +18,20 @@ data class ChecklistItem(
 )
 
 /**
- * Free-form movable and resizable photo placed inside a note.
- * Coordinates and dimensions are stored in density-independent pixels (dp) relative to the note workspace.
+ * Free-form text block positioned anywhere on the note canvas (above, below, left, or right of photos).
+ */
+@Immutable
+@Serializable
+data class NoteTextBlock(
+    val id: String = UUID.randomUUID().toString(),
+    val text: String = "",
+    val xDp: Float = 18f,
+    val yDp: Float = 8f,
+    val widthDp: Float = 0f // 0f means stretch automatically from xDp to right margin
+)
+
+/**
+ * Free-form movable, resizable, and 360-degree rotatable photo placed inside a note.
  */
 @Immutable
 @Serializable
@@ -70,6 +82,7 @@ data class NoteEntity(
     val id: Long = 0,
     val title: String = "",
     val content: String = "",
+    val textBlocksJson: String = "[]",
     val checklistJson: String = "[]",
     val imagePathsJson: String = "[]",
     val isFullBleedImage: Boolean = false,
@@ -87,6 +100,7 @@ data class NoteUiModel(
     val id: Long,
     val title: String,
     val content: String,
+    val textBlocks: List<NoteTextBlock>,
     val checklist: List<ChecklistItem>,
     val photos: List<NotePhoto>,
     val coverConfig: CoverCropConfig?,
@@ -103,6 +117,7 @@ data class NoteUiModel(
         if (q.isEmpty()) return true
         if (title.contains(q, ignoreCase = true)) return true
         if (content.contains(q, ignoreCase = true)) return true
+        if (textBlocks.any { it.text.contains(q, ignoreCase = true) }) return true
         if (categoryName?.contains(q, ignoreCase = true) == true) return true
         if (checklist.any { it.text.contains(q, ignoreCase = true) }) return true
         return false
@@ -111,6 +126,7 @@ data class NoteUiModel(
     fun isEmptyDraft(): Boolean {
         return title.isBlank() &&
             content.isBlank() &&
+            textBlocks.none { it.text.isNotBlank() } &&
             checklist.none { it.text.isNotBlank() } &&
             photos.isEmpty() &&
             coverConfig == null
@@ -134,13 +150,37 @@ object NoteJsonCodec {
         return json.encodeToString(items)
     }
 
+    fun decodeTextBlocks(raw: String, fallbackContent: String = ""): List<NoteTextBlock> {
+        if (raw.isNotBlank() && raw != "[]") {
+            val parsed = runCatching { json.decodeFromString<List<NoteTextBlock>>(raw) }
+                .getOrDefault(emptyList())
+            if (parsed.isNotEmpty()) return parsed
+        }
+        return if (fallbackContent.isNotBlank()) {
+            listOf(NoteTextBlock(text = fallbackContent, xDp = 18f, yDp = 8f, widthDp = 0f))
+        } else {
+            emptyList()
+        }
+    }
+
+    fun encodeTextBlocks(blocks: List<NoteTextBlock>): String {
+        val nonBlank = blocks.filter { it.text.isNotBlank() }
+        if (nonBlank.isEmpty()) return "[]"
+        return json.encodeToString(nonBlank)
+    }
+
+    fun summarizeBlocksToContent(blocks: List<NoteTextBlock>): String {
+        return blocks
+            .filter { it.text.isNotBlank() }
+            .sortedWith(compareBy<NoteTextBlock>({ (it.yDp / 24f).toInt() }, { it.xDp }))
+            .joinToString("\n") { it.text.trimEnd() }
+    }
+
     fun decodePhotos(raw: String): List<NotePhoto> {
         if (raw.isBlank() || raw == "[]") return emptyList()
-        // First try decoding structured List<NotePhoto>
         runCatching {
             return json.decodeFromString<List<NotePhoto>>(raw)
         }
-        // Fallback for legacy List<String> paths from v1.0.0
         return runCatching {
             val legacyPaths = json.decodeFromString<List<String>>(raw)
             legacyPaths.mapIndexed { idx, path ->
@@ -148,8 +188,8 @@ object NoteJsonCodec {
                     path = path,
                     xDp = 18f,
                     yDp = 96f + idx * 190f,
-                    widthDp = 240f,
-                    heightDp = 180f,
+                    widthDp = 220f,
+                    heightDp = 165f,
                     aspectRatio = 1.333f
                 )
             }
@@ -174,6 +214,12 @@ object NoteJsonCodec {
 
 fun NoteEntity.toUiModel(categoriesById: Map<Long, String>): NoteUiModel {
     val decodedPhotos = NoteJsonCodec.decodePhotos(imagePathsJson)
+    val decodedBlocks = NoteJsonCodec.decodeTextBlocks(textBlocksJson, content)
+    val resolvedContent = if (content.isNotBlank()) {
+        content
+    } else {
+        NoteJsonCodec.summarizeBlocksToContent(decodedBlocks)
+    }
     val explicitCover = NoteJsonCodec.decodeCoverConfig(coverConfigJson)
     val resolvedCover = explicitCover ?: if (isFullBleedImage && decodedPhotos.isNotEmpty()) {
         CoverCropConfig(
@@ -187,7 +233,8 @@ fun NoteEntity.toUiModel(categoriesById: Map<Long, String>): NoteUiModel {
     return NoteUiModel(
         id = id,
         title = title,
-        content = content,
+        content = resolvedContent,
+        textBlocks = decodedBlocks,
         checklist = NoteJsonCodec.decodeChecklist(checklistJson),
         photos = decodedPhotos,
         coverConfig = resolvedCover,

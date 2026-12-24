@@ -13,6 +13,8 @@ import androidx.compose.animation.shrinkVertically
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.awaitEachGesture
+import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.gestures.detectTransformGestures
 import androidx.compose.foundation.layout.Arrangement
@@ -69,7 +71,10 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableFloatStateOf
+import androidx.compose.runtime.mutableLongStateOf
+import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
@@ -83,9 +88,13 @@ import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.input.pointer.PointerEventPass
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalFocusManager
+import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
@@ -120,6 +129,9 @@ fun NoteEditorScreen(
 
     val extColors = LocalZametkiColors.current
     val context = LocalContext.current
+    val density = LocalDensity.current
+    val focusManager = LocalFocusManager.current
+    val keyboardController = LocalSoftwareKeyboardController.current
     val lifecycleOwner = LocalLifecycleOwner.current
 
     val cardColors = remember(state.colorIndex, extColors.isDark) {
@@ -130,11 +142,17 @@ fun NoteEditorScreen(
     }
 
     var showColorStrip by rememberSaveable { mutableStateOf(false) }
-    var showPhotoSourceSheet by rememberSaveable { mutableStateOf(false) }
-    var photoPickerForCover by rememberSaveable { mutableStateOf(false) }
+    var showNotePhotoSheet by rememberSaveable { mutableStateOf(false) }
+    var showCoverOptionsSheet by rememberSaveable { mutableStateOf(false) }
     var showNewCategoryDialog by rememberSaveable { mutableStateOf(false) }
     var fullscreenPhotoPath by rememberSaveable { mutableStateOf<String?>(null) }
-    var isManipulatingPhoto by remember { mutableStateOf(false) }
+
+    var isManipulatingCanvasElement by remember { mutableStateOf(false) }
+    val textBlockHeightsDp = remember { mutableStateMapOf<String, Float>() }
+
+    // Tracks whether the current touch gesture began on a photo (so touching anywhere outside immediately clears photo selection!)
+    var photoTouchToken by remember { mutableLongStateOf(0L) }
+    var photoWasSelectedBeforeCurrentTap by remember { mutableStateOf(false) }
 
     DisposableEffect(lifecycleOwner) {
         val observer = LifecycleEventObserver { _, event ->
@@ -153,12 +171,16 @@ fun NoteEditorScreen(
         onNavigateBack()
     }
 
-    BackHandler(enabled = state.pendingCoverCropSourcePath == null && fullscreenPhotoPath == null, onBack = handleBack)
+    BackHandler(
+        enabled = state.pendingCoverCropSourcePath == null && fullscreenPhotoPath == null,
+        onBack = handleBack
+    )
 
     val multipleNotePhotosLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.PickMultipleVisualMedia(maxItems = 10)
     ) { uris ->
         if (uris.isNotEmpty()) {
+            focusManager.clearFocus()
             viewModel.importNotePhotosFromGallery(uris)
         }
     }
@@ -167,6 +189,7 @@ fun NoteEditorScreen(
         contract = ActivityResultContracts.GetMultipleContents()
     ) { uris ->
         if (uris.isNotEmpty()) {
+            focusManager.clearFocus()
             viewModel.importNotePhotosFromGallery(uris)
         }
     }
@@ -193,9 +216,27 @@ fun NoteEditorScreen(
         viewModel.onCameraCaptureResult(success)
     }
 
-    // Root Box hosts main Scaffold AND in-window overlays (CoverRegionPickerOverlay & FullScreenPhotoOverlay)
-    // so Android system navigation bars are ALWAYS accurately respected!
-    Box(modifier = Modifier.fillMaxSize()) {
+    Box(
+        modifier = Modifier
+            .fillMaxSize()
+            // Global deselection detector: runs on Final pass after any child photo had a chance to increment photoTouchToken.
+            // If a pointer pressed down anywhere outside all photos while a photo was selected, immediately clear selection!
+            .pointerInput(state.selectedPhotoId) {
+                awaitEachGesture {
+                    val tokenAtStart = photoTouchToken
+                    awaitFirstDown(pass = PointerEventPass.Initial, requireUnconsumed = false)
+                    val hadSelected = state.selectedPhotoId != null
+                    photoWasSelectedBeforeCurrentTap = hadSelected
+                    if (hadSelected) {
+                        // Wait until children process Initial/Main passes in this frame
+                        val finalEvent = awaitPointerEvent(pass = PointerEventPass.Final)
+                        if (photoTouchToken == tokenAtStart && finalEvent.changes.any { it.pressed }) {
+                            viewModel.selectPhoto(null)
+                        }
+                    }
+                }
+            }
+    ) {
         Scaffold(
             containerColor = editorBg,
             contentWindowInsets = WindowInsets(0, 0, 0, 0),
@@ -222,20 +263,16 @@ fun NoteEditorScreen(
                         }
 
                         Row(verticalAlignment = Alignment.CenterVertically) {
+                            // Top Cover Icon: single clean entry point for all cover configuration (Requirement 3)
                             IconButton(
                                 onClick = {
-                                    val currentCover = state.coverConfig
-                                    if (currentCover != null) {
-                                        viewModel.openCoverRegionPickerForPath(currentCover.sourcePath)
-                                    } else {
-                                        photoPickerForCover = true
-                                        showPhotoSourceSheet = true
-                                    }
+                                    focusManager.clearFocus()
+                                    showCoverOptionsSheet = true
                                 }
                             ) {
                                 Icon(
                                     imageVector = Icons.Outlined.Wallpaper,
-                                    contentDescription = "Обложка заметки",
+                                    contentDescription = "Обложка карточки",
                                     tint = if (state.coverConfig != null) cardColors.accent else cardColors.title,
                                     modifier = Modifier.size(21.dp)
                                 )
@@ -371,17 +408,8 @@ fun NoteEditorScreen(
                     onToggleColors = { showColorStrip = !showColorStrip },
                     onAddChecklistItem = { viewModel.addChecklistItem() },
                     onAddPhotoToNote = {
-                        photoPickerForCover = false
-                        showPhotoSourceSheet = true
-                    },
-                    onSetCoverPhoto = {
-                        val existingCover = state.coverConfig
-                        if (existingCover != null) {
-                            viewModel.openCoverRegionPickerForPath(existingCover.sourcePath)
-                        } else {
-                            photoPickerForCover = true
-                            showPhotoSourceSheet = true
-                        }
+                        focusManager.clearFocus()
+                        showNotePhotoSheet = true
                     }
                 )
             }
@@ -407,7 +435,7 @@ fun NoteEditorScreen(
                 Column(
                     modifier = Modifier
                         .fillMaxSize()
-                        .verticalScroll(scrollState, enabled = !isManipulatingPhoto)
+                        .verticalScroll(scrollState, enabled = !isManipulatingCanvasElement)
                 ) {
                     // 1. Category selector pills
                     LazyRow(
@@ -469,86 +497,9 @@ fun NoteEditorScreen(
 
                     Spacer(modifier = Modifier.height(10.dp))
 
-                    // 2. Active Cover Status Banner
-                    state.coverConfig?.let { cover ->
-                        Row(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .padding(horizontal = 18.dp, vertical = 4.dp)
-                                .clip(RoundedCornerShape(13.dp))
-                                .background(
-                                    if (extColors.isDark) Color.White.copy(alpha = 0.07f)
-                                    else Color.Black.copy(alpha = 0.05f)
-                                )
-                                .padding(9.dp),
-                            verticalAlignment = Alignment.CenterVertically
-                        ) {
-                            NotePhotoAsyncImage(
-                                path = cover.croppedPath,
-                                contentDescription = "Обложка заметки",
-                                modifier = Modifier
-                                    .size(width = 38.dp, height = 52.dp)
-                                    .clip(RoundedCornerShape(8.dp))
-                            )
-                            Spacer(modifier = Modifier.width(10.dp))
-                            Column(modifier = Modifier.weight(1f)) {
-                                Text(
-                                    text = "Обложка карточки",
-                                    color = cardColors.title,
-                                    fontWeight = FontWeight.SemiBold,
-                                    fontSize = 13.2.sp
-                                )
-                                Text(
-                                    text = "Настроить видимую область",
-                                    color = cardColors.muted,
-                                    fontSize = 11.5.sp
-                                )
-                            }
-                            Row(
-                                modifier = Modifier
-                                    .clip(RoundedCornerShape(10.dp))
-                                    .background(cardColors.accent.copy(alpha = 0.20f))
-                                    .clickable {
-                                        viewModel.openCoverRegionPickerForPath(cover.sourcePath)
-                                    }
-                                    .padding(horizontal = 9.dp, vertical = 6.dp),
-                                verticalAlignment = Alignment.CenterVertically
-                            ) {
-                                Icon(
-                                    imageVector = Icons.Outlined.Crop,
-                                    contentDescription = "Выбрать область",
-                                    tint = cardColors.accent,
-                                    modifier = Modifier.size(15.dp)
-                                )
-                                Spacer(modifier = Modifier.width(4.dp))
-                                Text(
-                                    text = "Область",
-                                    color = cardColors.accent,
-                                    fontSize = 12.sp,
-                                    fontWeight = FontWeight.SemiBold,
-                                    maxLines = 1,
-                                    softWrap = false
-                                )
-                            }
-                            Spacer(modifier = Modifier.width(2.dp))
-                            IconButton(
-                                onClick = { viewModel.removeCover() },
-                                modifier = Modifier.size(30.dp)
-                            ) {
-                                Icon(
-                                    imageVector = Icons.Outlined.Close,
-                                    contentDescription = "Убрать обложку",
-                                    tint = cardColors.muted,
-                                    modifier = Modifier.size(17.dp)
-                                )
-                            }
-                        }
-                        Spacer(modifier = Modifier.height(8.dp))
-                    }
-
                     if (state.isProcessingImage) {
                         Row(
-                            modifier = Modifier.padding(horizontal = 20.dp, vertical = 6.dp),
+                            modifier = Modifier.padding(horizontal = 20.dp, vertical = 4.dp),
                             verticalAlignment = Alignment.CenterVertically
                         ) {
                             CircularProgressIndicator(
@@ -565,7 +516,7 @@ fun NoteEditorScreen(
                         }
                     }
 
-                    // 3. Note Title Input (refined 20.5sp)
+                    // 2. Note Title Input (no redundant cover banner inside note body!)
                     Box(
                         modifier = Modifier
                             .fillMaxWidth()
@@ -600,167 +551,221 @@ fun NoteEditorScreen(
                         )
                     }
 
-                    Spacer(modifier = Modifier.height(12.dp))
+                    Spacer(modifier = Modifier.height(10.dp))
 
-                    // 4. Unified Note Workspace Canvas (Checklist + Text + Free-form Movable/Resizable/Rotatable Photos)
-                    val maxPhotoBottomDp = remember(state.photos) {
-                        state.photos.maxOfOrNull { it.yDp + it.heightDp + 160f } ?: 0f
+                    // 3. Optional Checklist Section
+                    if (state.checklist.isNotEmpty()) {
+                        Column(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = 18.dp),
+                            verticalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            state.checklist.forEach { item ->
+                                EditorChecklistRow(
+                                    item = item,
+                                    shouldRequestFocus = state.newlyAddedChecklistId == item.id,
+                                    onFocusConsumed = viewModel::consumeNewlyAddedChecklistFocus,
+                                    accentColor = cardColors.accent,
+                                    textColor = cardColors.body,
+                                    mutedColor = cardColors.muted,
+                                    onToggleChecked = {
+                                        viewModel.toggleChecklistItem(item.id)
+                                    },
+                                    onTextChange = { newText ->
+                                        viewModel.updateChecklistItemText(item.id, newText)
+                                    },
+                                    onNextPressed = {
+                                        viewModel.addChecklistItem(afterItemId = item.id)
+                                    },
+                                    onRemove = { viewModel.removeChecklistItem(item.id) }
+                                )
+                            }
+
+                            Row(
+                                modifier = Modifier
+                                    .clip(RoundedCornerShape(10.dp))
+                                    .clickable { viewModel.addChecklistItem() }
+                                    .padding(vertical = 6.dp, horizontal = 4.dp),
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Rounded.Add,
+                                    contentDescription = null,
+                                    tint = cardColors.accent,
+                                    modifier = Modifier.size(18.dp)
+                                )
+                                Spacer(modifier = Modifier.width(8.dp))
+                                Text(
+                                    text = "Добавить пункт",
+                                    color = cardColors.muted,
+                                    fontSize = 14.sp,
+                                    fontWeight = FontWeight.Medium
+                                )
+                            }
+                        }
+
+                        Spacer(modifier = Modifier.height(12.dp))
                     }
-                    val workspaceMinHeight = max(500f, maxPhotoBottomDp).dp
+
+                    // 4. True 2D Free-Form Note Canvas:
+                    // Tap ANYWHERE (above, below, left, or right of photos) to write right at that position!
+                    val maxPhotoBottomDp = remember(state.photos) {
+                        state.photos.maxOfOrNull { it.yDp + it.heightDp + 220f } ?: 0f
+                    }
+                    val maxTextBottomDp = state.textBlocks.maxOfOrNull { b ->
+                        val h = textBlockHeightsDp[b.id] ?: ((b.text.count { it == '\n' } + 1) * 24f)
+                        b.yDp + h + 200f
+                    } ?: 0f
+                    val workspaceMinHeight = max(560f, max(maxPhotoBottomDp, maxTextBottomDp)).dp
 
                     BoxWithConstraints(
                         modifier = Modifier
                             .fillMaxWidth()
                             .defaultMinSize(minHeight = workspaceMinHeight)
-                            .pointerInput(state.selectedPhotoId) {
-                                if (state.selectedPhotoId != null) {
-                                    detectTapGestures {
-                                        viewModel.selectPhoto(null)
-                                    }
-                                }
-                            }
                     ) {
                         val canvasWidthDp = maxWidth.value
 
-                        Column(
+                        // Background Tap-Anywhere Surface
+                        Box(
                             modifier = Modifier
-                                .fillMaxWidth()
-                                .padding(bottom = 80.dp)
-                        ) {
-                            if (state.checklist.isNotEmpty()) {
-                                Column(
-                                    modifier = Modifier
-                                        .fillMaxWidth()
-                                        .padding(horizontal = 18.dp),
-                                    verticalArrangement = Arrangement.spacedBy(8.dp)
-                                ) {
-                                    state.checklist.forEach { item ->
-                                        EditorChecklistRow(
-                                            item = item,
-                                            shouldRequestFocus = state.newlyAddedChecklistId == item.id,
-                                            onFocusConsumed = viewModel::consumeNewlyAddedChecklistFocus,
-                                            accentColor = cardColors.accent,
-                                            textColor = cardColors.body,
-                                            mutedColor = cardColors.muted,
-                                            onToggleChecked = {
-                                                viewModel.selectPhoto(null)
-                                                viewModel.toggleChecklistItem(item.id)
-                                            },
-                                            onTextChange = { newText ->
-                                                viewModel.updateChecklistItemText(item.id, newText)
-                                            },
-                                            onNextPressed = {
-                                                viewModel.addChecklistItem(afterItemId = item.id)
-                                            },
-                                            onRemove = { viewModel.removeChecklistItem(item.id) }
-                                        )
-                                    }
-
-                                    Row(
-                                        modifier = Modifier
-                                            .clip(RoundedCornerShape(10.dp))
-                                            .clickable {
-                                                viewModel.selectPhoto(null)
-                                                viewModel.addChecklistItem()
-                                            }
-                                            .padding(vertical = 6.dp, horizontal = 4.dp),
-                                        verticalAlignment = Alignment.CenterVertically
-                                    ) {
-                                        Icon(
-                                            imageVector = Icons.Rounded.Add,
-                                            contentDescription = null,
-                                            tint = cardColors.accent,
-                                            modifier = Modifier.size(18.dp)
-                                        )
-                                        Spacer(modifier = Modifier.width(8.dp))
-                                        Text(
-                                            text = "Добавить пункт",
-                                            color = cardColors.muted,
-                                            fontSize = 14.sp,
-                                            fontWeight = FontWeight.Medium
-                                        )
+                                .matchParentSize()
+                                .pointerInput(canvasWidthDp) {
+                                    detectTapGestures { tapOffsetPx ->
+                                        if (photoWasSelectedBeforeCurrentTap) {
+                                            // First tap after editing a photo simply dismisses photo selection cleanly (Requirement 1)
+                                            viewModel.selectPhoto(null)
+                                            focusManager.clearFocus()
+                                        } else {
+                                            // Tap anywhere on empty canvas spawns & focuses a text block right there (Requirement 2)!
+                                            val tapXDp = tapOffsetPx.x / density.density
+                                            val tapYDp = tapOffsetPx.y / density.density
+                                            viewModel.placeOrFocusTextBlockAt(
+                                                tapXDp = tapXDp,
+                                                tapYDp = tapYDp,
+                                                canvasWidthDp = canvasWidthDp
+                                            )
+                                        }
                                     }
                                 }
-
-                                Spacer(modifier = Modifier.height(12.dp))
-                            }
-
-                            // Multi-line Note Body Text (refined 15sp)
-                            Box(
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .padding(horizontal = 20.dp)
-                                    .defaultMinSize(minHeight = 360.dp)
+                        ) {
+                            // Subtle hint when canvas is completely empty
+                            if (state.textBlocks.none { it.text.isNotBlank() } &&
+                                state.photos.isEmpty() &&
+                                state.checklist.isEmpty() &&
+                                state.textBlocks.isEmpty()
                             ) {
-                                if (state.content.isEmpty()) {
-                                    Text(
-                                        text = if (state.checklist.isEmpty()) {
-                                            "Текст заметки..."
-                                        } else {
-                                            "Дополнительная заметка..."
-                                        },
-                                        style = TextStyle(
-                                            fontSize = 15.sp,
-                                            lineHeight = 22.sp
-                                        ),
-                                        color = cardColors.muted.copy(alpha = 0.65f)
+                                Text(
+                                    text = "Текст заметки...",
+                                    style = TextStyle(fontSize = 14.8.sp, lineHeight = 21.sp),
+                                    color = cardColors.muted.copy(alpha = 0.6f),
+                                    modifier = Modifier.padding(start = 18.dp, top = 8.dp)
+                                )
+                            }
+                        }
+
+                        // Free-form Text Blocks Layer (above, below, left, or right of photos!)
+                        state.textBlocks.forEachIndexed { idx, block ->
+                            key(block.id) {
+                                val blockHeight = textBlockHeightsDp[block.id] ?: 26f
+                                val liveMaxWidthDp = remember(
+                                    block.xDp,
+                                    block.yDp,
+                                    block.widthDp,
+                                    blockHeight,
+                                    state.photos,
+                                    canvasWidthDp
+                                ) {
+                                    computeLiveBlockWidthDp(
+                                        blockX = block.xDp,
+                                        blockY = block.yDp,
+                                        blockH = blockHeight,
+                                        explicitWidth = block.widthDp,
+                                        canvasWidthDp = canvasWidthDp,
+                                        photos = state.photos
                                     )
                                 }
-                                BasicTextField(
-                                    value = state.content,
-                                    onValueChange = {
-                                        if (state.selectedPhotoId != null) {
-                                            viewModel.selectPhoto(null)
-                                        }
-                                        viewModel.updateContent(it)
+
+                                FreeformTextBlockItem(
+                                    block = block,
+                                    shouldRequestFocus = state.focusedTextBlockId == block.id,
+                                    showPlaceholderIfEmpty = idx == 0 &&
+                                        state.textBlocks.size == 1 &&
+                                        state.photos.isEmpty() &&
+                                        state.checklist.isEmpty(),
+                                    canvasWidthDp = canvasWidthDp,
+                                    dynamicMaxWidthDp = liveMaxWidthDp,
+                                    accentColor = cardColors.accent,
+                                    textColor = cardColors.body,
+                                    mutedColor = cardColors.muted,
+                                    onFocusConsumed = viewModel::consumeTextBlockFocusRequest,
+                                    onFocused = {
+                                        viewModel.selectPhoto(null)
                                     },
-                                    textStyle = TextStyle(
-                                        color = cardColors.body,
-                                        fontSize = 15.sp,
-                                        lineHeight = 22.sp
-                                    ),
-                                    keyboardOptions = KeyboardOptions(
-                                        capitalization = KeyboardCapitalization.Sentences
-                                    ),
-                                    cursorBrush = SolidColor(cardColors.accent),
-                                    modifier = Modifier
-                                        .fillMaxWidth()
-                                        .defaultMinSize(minHeight = 360.dp)
+                                    onUnfocused = {
+                                        viewModel.onTextBlockUnfocused(block.id)
+                                    },
+                                    onTextChange = { newText ->
+                                        viewModel.updateTextBlockText(block.id, newText)
+                                    },
+                                    onPositionCommit = { nx, ny ->
+                                        viewModel.updateTextBlockPosition(
+                                            block.id,
+                                            nx,
+                                            ny,
+                                            canvasWidthDp
+                                        )
+                                    },
+                                    onHeightMeasured = { hDp ->
+                                        textBlockHeightsDp[block.id] = hDp
+                                    },
+                                    onDeleteBlock = {
+                                        viewModel.removeTextBlock(block.id)
+                                    },
+                                    onDraggingStateChange = { dragging ->
+                                        isManipulatingCanvasElement = dragging
+                                    }
                                 )
                             }
                         }
 
                         // Free-form Movable, Resizable & 360° Rotatable Photos Layer
                         state.photos.forEach { photo ->
-                            FreeformPhotoItem(
-                                photo = photo,
-                                isSelected = state.selectedPhotoId == photo.id,
-                                canvasWidthDp = canvasWidthDp,
-                                accentColor = cardColors.accent,
-                                onSelect = { viewModel.selectPhoto(photo.id) },
-                                onInteractionStateChange = { active ->
-                                    isManipulatingPhoto = active
-                                },
-                                onTransformCommit = { x, y, w, h, rot ->
-                                    viewModel.updatePhotoTransform(photo.id, x, y, w, h, rot)
-                                },
-                                onSetAsCover = {
-                                    viewModel.openCoverRegionPickerForPath(photo.path)
-                                },
-                                onOpenFullscreen = {
-                                    fullscreenPhotoPath = photo.path
-                                },
-                                onDelete = {
-                                    viewModel.removePhoto(photo.id)
-                                }
-                            )
+                            key(photo.id) {
+                                FreeformPhotoItem(
+                                    photo = photo,
+                                    isSelected = state.selectedPhotoId == photo.id,
+                                    canvasWidthDp = canvasWidthDp,
+                                    accentColor = cardColors.accent,
+                                    onNotifyPhotoPointerDown = {
+                                        photoTouchToken++
+                                    },
+                                    onSelect = {
+                                        focusManager.clearFocus()
+                                        keyboardController?.hide()
+                                        viewModel.selectPhoto(photo.id)
+                                    },
+                                    onInteractionStateChange = { active ->
+                                        isManipulatingCanvasElement = active
+                                    },
+                                    onTransformCommit = { x, y, w, h, rot ->
+                                        viewModel.updatePhotoTransform(photo.id, x, y, w, h, rot)
+                                    },
+                                    onOpenFullscreen = {
+                                        fullscreenPhotoPath = photo.path
+                                    },
+                                    onDelete = {
+                                        viewModel.removePhoto(photo.id)
+                                    }
+                                )
+                            }
                         }
                     }
                 }
             }
         }
 
-        // In-window Cover Region Picker Overlay (respects Android system navigation bars 100%)
+        // In-window Cover Region Picker Overlay
         state.pendingCoverCropSourcePath?.let { srcPath ->
             CoverRegionPickerOverlay(
                 sourcePath = srcPath,
@@ -782,9 +787,10 @@ fun NoteEditorScreen(
         }
     }
 
-    if (showPhotoSourceSheet) {
+    // Bottom sheet for adding in-note free-form photos (bottom toolbar Image icon)
+    if (showNotePhotoSheet) {
         ModalBottomSheet(
-            onDismissRequest = { showPhotoSourceSheet = false },
+            onDismissRequest = { showNotePhotoSheet = false },
             containerColor = extColors.sheetBg
         ) {
             Column(
@@ -794,20 +800,12 @@ fun NoteEditorScreen(
                     .padding(horizontal = 20.dp, vertical = 8.dp)
             ) {
                 Text(
-                    text = if (photoPickerForCover) {
-                        "Выбрать фото для обложки"
-                    } else {
-                        "Добавить фото в заметку"
-                    },
+                    text = "Добавить фото в заметку",
                     style = MaterialTheme.typography.titleMedium
                 )
                 Spacer(modifier = Modifier.height(4.dp))
                 Text(
-                    text = if (photoPickerForCover) {
-                        "После выбора вы сможете выделить нужную область прямо на фото"
-                    } else {
-                        "Фото можно свободно перемещать, менять размер и поворачивать на любой угол"
-                    },
+                    text = "Фото можно свободно двигать, вращать, менять размер и писать текст вокруг него",
                     style = MaterialTheme.typography.labelMedium,
                     color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
@@ -818,24 +816,13 @@ fun NoteEditorScreen(
                         .fillMaxWidth()
                         .clip(RoundedCornerShape(12.dp))
                         .clickable {
-                            val forCover = photoPickerForCover
-                            showPhotoSourceSheet = false
-                            if (forCover) {
-                                runCatching {
-                                    coverPhotoLauncher.launch(
-                                        PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)
-                                    )
-                                }.onFailure {
-                                    fallbackCoverLauncher.launch("image/*")
-                                }
-                            } else {
-                                runCatching {
-                                    multipleNotePhotosLauncher.launch(
-                                        PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)
-                                    )
-                                }.onFailure {
-                                    fallbackMultiplePhotosLauncher.launch("image/*")
-                                }
+                            showNotePhotoSheet = false
+                            runCatching {
+                                multipleNotePhotosLauncher.launch(
+                                    PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)
+                                )
+                            }.onFailure {
+                                fallbackMultiplePhotosLauncher.launch("image/*")
                             }
                         }
                         .padding(vertical = 12.dp, horizontal = 8.dp),
@@ -855,10 +842,9 @@ fun NoteEditorScreen(
                         .fillMaxWidth()
                         .clip(RoundedCornerShape(12.dp))
                         .clickable {
-                            val forCover = photoPickerForCover
-                            showPhotoSourceSheet = false
+                            showNotePhotoSheet = false
                             runCatching {
-                                val uri = viewModel.prepareCameraCaptureUri(forCover = forCover)
+                                val uri = viewModel.prepareCameraCaptureUri(forCover = false)
                                 cameraLauncher.launch(uri)
                             }.onFailure {
                                 Toast.makeText(
@@ -880,13 +866,116 @@ fun NoteEditorScreen(
                     Text("Сделать снимок камерой", style = MaterialTheme.typography.bodyLarge)
                 }
 
-                if (photoPickerForCover && state.coverConfig != null) {
+                Spacer(modifier = Modifier.height(12.dp))
+            }
+        }
+    }
+
+    // Bottom sheet for Top Bar Cover Icon (handles region edit, choosing photo, or removing cover)
+    if (showCoverOptionsSheet) {
+        ModalBottomSheet(
+            onDismissRequest = { showCoverOptionsSheet = false },
+            containerColor = extColors.sheetBg
+        ) {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .navigationBarsPadding()
+                    .padding(horizontal = 20.dp, vertical = 8.dp)
+            ) {
+                Text(
+                    text = "Обложка карточки",
+                    style = MaterialTheme.typography.titleMedium
+                )
+                Spacer(modifier = Modifier.height(12.dp))
+
+                state.coverConfig?.let { currentCover ->
                     Row(
                         modifier = Modifier
                             .fillMaxWidth()
                             .clip(RoundedCornerShape(12.dp))
                             .clickable {
-                                showPhotoSourceSheet = false
+                                showCoverOptionsSheet = false
+                                viewModel.openCoverRegionPickerForPath(currentCover.sourcePath)
+                            }
+                            .padding(vertical = 12.dp, horizontal = 8.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Icon(
+                            imageVector = Icons.Outlined.Crop,
+                            contentDescription = null,
+                            tint = MaterialTheme.colorScheme.primary
+                        )
+                        Spacer(modifier = Modifier.width(12.dp))
+                        Text("Изменить видимую область", style = MaterialTheme.typography.bodyLarge)
+                    }
+                }
+
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(12.dp))
+                        .clickable {
+                            showCoverOptionsSheet = false
+                            runCatching {
+                                coverPhotoLauncher.launch(
+                                    PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)
+                                )
+                            }.onFailure {
+                                fallbackCoverLauncher.launch("image/*")
+                            }
+                        }
+                        .padding(vertical = 12.dp, horizontal = 8.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Icon(
+                        imageVector = Icons.Outlined.PhotoLibrary,
+                        contentDescription = null,
+                        tint = MaterialTheme.colorScheme.primary
+                    )
+                    Spacer(modifier = Modifier.width(12.dp))
+                    Text(
+                        text = if (state.coverConfig != null) "Заменить фото из галереи" else "Выбрать из галереи",
+                        style = MaterialTheme.typography.bodyLarge
+                    )
+                }
+
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(12.dp))
+                        .clickable {
+                            showCoverOptionsSheet = false
+                            runCatching {
+                                val uri = viewModel.prepareCameraCaptureUri(forCover = true)
+                                cameraLauncher.launch(uri)
+                            }.onFailure {
+                                Toast.makeText(
+                                    context,
+                                    "Камера недоступна на устройстве",
+                                    Toast.LENGTH_SHORT
+                                ).show()
+                            }
+                        }
+                        .padding(vertical = 12.dp, horizontal = 8.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Icon(
+                        imageVector = Icons.Outlined.CameraAlt,
+                        contentDescription = null,
+                        tint = MaterialTheme.colorScheme.primary
+                    )
+                    Spacer(modifier = Modifier.width(12.dp))
+                    Text("Сделать снимок камерой", style = MaterialTheme.typography.bodyLarge)
+                }
+
+                if (state.coverConfig != null) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clip(RoundedCornerShape(12.dp))
+                            .clickable {
+                                showCoverOptionsSheet = false
                                 viewModel.removeCover()
                             }
                             .padding(vertical = 12.dp, horizontal = 8.dp),
@@ -899,7 +988,7 @@ fun NoteEditorScreen(
                         )
                         Spacer(modifier = Modifier.width(12.dp))
                         Text(
-                            text = "Убрать текущую обложку",
+                            text = "Убрать обложку",
                             style = MaterialTheme.typography.bodyLarge,
                             color = MaterialTheme.colorScheme.error
                         )
@@ -1064,8 +1153,7 @@ private fun EditorBottomToolbar(
     containerColor: Color,
     onToggleColors: () -> Unit,
     onAddChecklistItem: () -> Unit,
-    onAddPhotoToNote: () -> Unit,
-    onSetCoverPhoto: () -> Unit
+    onAddPhotoToNote: () -> Unit
 ) {
     Column(
         modifier = Modifier
@@ -1095,14 +1183,6 @@ private fun EditorBottomToolbar(
                     Icon(
                         imageVector = Icons.Outlined.Image,
                         contentDescription = "Добавить фото в заметку",
-                        tint = textColor,
-                        modifier = Modifier.size(21.dp)
-                    )
-                }
-                IconButton(onClick = onSetCoverPhoto) {
-                    Icon(
-                        imageVector = Icons.Outlined.Wallpaper,
-                        contentDescription = "Обложка заметки",
                         tint = textColor,
                         modifier = Modifier.size(21.dp)
                     )
@@ -1178,5 +1258,46 @@ private fun FullScreenPhotoOverlay(
                 tint = Color.White
             )
         }
+    }
+}
+
+private fun computeLiveBlockWidthDp(
+    blockX: Float,
+    blockY: Float,
+    blockH: Float,
+    explicitWidth: Float,
+    canvasWidthDp: Float,
+    photos: List<com.zametki.app.data.NotePhoto>
+): Float {
+    val safeCanvasW = canvasWidthDp.coerceAtLeast(240f)
+    val availRight = (safeCanvasW - blockX - 14f).coerceAtLeast(64f)
+    val blockBottom = blockY + blockH.coerceAtLeast(22f)
+
+    var nearestBlockingLeft: Float? = null
+    for (p in photos) {
+        val rad = Math.toRadians(p.rotationDeg.toDouble())
+        val cosA = kotlin.math.abs(kotlin.math.cos(rad)).toFloat()
+        val sinA = kotlin.math.abs(kotlin.math.sin(rad)).toFloat()
+        val aabbW = p.widthDp * cosA + p.heightDp * sinA
+        val aabbH = p.widthDp * sinA + p.heightDp * cosA
+        val cx = p.xDp + p.widthDp * 0.5f
+        val cy = p.yDp + p.heightDp * 0.5f
+        val pLeft = cx - aabbW * 0.5f
+        val pTop = cy - aabbH * 0.5f
+        val pBot = cy + aabbH * 0.5f
+
+        val overlapsVertically = blockBottom > (pTop + 4f) && (blockY + 4f) < pBot
+        if (overlapsVertically && pLeft > blockX + 54f) {
+            if (nearestBlockingLeft == null || pLeft < nearestBlockingLeft) {
+                nearestBlockingLeft = pLeft
+            }
+        }
+    }
+
+    val photoLimited = nearestBlockingLeft?.let { (it - blockX - 10f).coerceAtLeast(64f) } ?: availRight
+    return if (explicitWidth > 40f) {
+        minOf(explicitWidth, photoLimited, availRight)
+    } else {
+        minOf(photoLimited, availRight)
     }
 }
